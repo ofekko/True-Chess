@@ -7,10 +7,24 @@ import {
 
 export type SideColor = 'w' | 'b';
 
+/** Chess piece skins. 'marble' is the static textured set (default); 'animated' is the rigged stone set. */
+export type PieceSkin = 'marble' | 'animated';
+export const DEFAULT_PIECE_SKIN: PieceSkin = 'marble';
+export const PIECE_SKIN_OPTIONS: ReadonlyArray<{ id: PieceSkin; label: string }> = [
+  { id: 'marble', label: 'Marble' },
+  { id: 'animated', label: 'Animated' },
+];
+
+/** Any stored or requested value that is not a known skin falls back to the default (marble). */
+export function normalizePieceSkin(value: unknown): PieceSkin {
+  return value === 'marble' || value === 'animated' ? value : DEFAULT_PIECE_SKIN;
+}
+
 export const SETTINGS_KEYS = {
   cinematicOverrideFreeCam: 'wizard_chess_cinematic_override_free_cam',
   aiLevelWhite: 'wizard_chess_ai_level_white',
   aiLevelBlack: 'wizard_chess_ai_level_black',
+  pieceSkin: 'wizard_chess_piece_skin',
   /** Single-difficulty key written by earlier versions; used as the default for both sides. */
   legacyAiDifficulty: 'wizard_chess_ai_difficulty',
 } as const;
@@ -24,6 +38,7 @@ export interface GameSettings {
   cinematicOverrideFreeCam: boolean;
   aiLevelWhite: DifficultyId;
   aiLevelBlack: DifficultyId;
+  pieceSkin: PieceSkin;
 }
 
 export const DIFFICULTY_LEVEL_OPTIONS: ReadonlyArray<{ id: DifficultyId; label: string }> = (
@@ -70,6 +85,7 @@ export function loadGameSettings(storage: KeyValueStorage | null = getDefaultSto
     // A missing or corrupt per-side value falls back to the level that was in effect before
     aiLevelWhite: isDifficultyId(white) ? white : legacy,
     aiLevelBlack: isDifficultyId(black) ? black : legacy,
+    pieceSkin: normalizePieceSkin(safeGet(storage, SETTINGS_KEYS.pieceSkin)),
   };
 }
 
@@ -84,6 +100,7 @@ export interface GameSettingsStore {
   setAiLevel(color: SideColor, level: string): void;
   /** Sets the same level for both sides (legacy single-difficulty API). */
   setAiLevelBothSides(level: string): void;
+  setPieceSkin(skin: string): void;
 }
 
 export function createGameSettingsStore(
@@ -120,6 +137,11 @@ export function createGameSettingsStore(
       safeSet(storage, SETTINGS_KEYS.aiLevelWhite, id);
       safeSet(storage, SETTINGS_KEYS.aiLevelBlack, id);
       commit({ ...state, aiLevelWhite: id, aiLevelBlack: id });
+    },
+    setPieceSkin(skin) {
+      const id = normalizePieceSkin(skin);
+      safeSet(storage, SETTINGS_KEYS.pieceSkin, id);
+      if (id !== state.pieceSkin) commit({ ...state, pieceSkin: id });
     },
   };
 }
