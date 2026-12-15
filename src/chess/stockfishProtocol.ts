@@ -1,0 +1,239 @@
+export type PieceType = 'pawn' | 'rook' | 'knight' | 'bishop' | 'queen' | 'king';
+export type PieceColor = 'w' | 'b';
+
+export interface BoardCell {
+  type: PieceType;
+  color: PieceColor;
+  hasMoved?: boolean;
+}
+
+export interface MoveHistoryEntry {
+  move?: {
+    pieceType?: PieceType;
+    capture?: boolean;
+  };
+}
+
+export type DifficultyId = 'novice' | 'club' | 'master' | 'grandmaster';
+
+export interface DifficultyPreset {
+  id: DifficultyId;
+  label: string;
+  skillLevel: number;
+  limitStrength: boolean;
+  elo: number;
+  movetimeMs: number;
+  maxDepth?: number;
+}
+
+export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
+  novice: {
+    id: 'novice',
+    label: 'Novice',
+    skillLevel: 1,
+    limitStrength: true,
+    elo: 1320,
+    movetimeMs: 220,
+    maxDepth: 5,
+  },
+  club: {
+    id: 'club',
+    label: 'Club',
+    skillLevel: 6,
+    limitStrength: true,
+    elo: 1600,
+    movetimeMs: 420,
+    maxDepth: 9,
+  },
+  master: {
+    id: 'master',
+    label: 'Master',
+    skillLevel: 14,
+    limitStrength: true,
+    elo: 2250,
+    movetimeMs: 700,
+    maxDepth: 13,
+  },
+  grandmaster: {
+    id: 'grandmaster',
+    label: 'Grandmaster',
+    skillLevel: 20,
+    limitStrength: false,
+    elo: 3190,
+    movetimeMs: 1000,
+  },
+};
+
+export const DEFAULT_DIFFICULTY: DifficultyId = 'club';
+
+export function normalizeDifficultyId(value: string | null | undefined): DifficultyId {
+  if (value && value in DIFFICULTY_PRESETS) {
+    return value as DifficultyId;
+  }
+  return DEFAULT_DIFFICULTY;
+}
+
+const PIECE_TO_FEN_CHAR: Record<PieceType, string> = {
+  pawn: 'p',
+  rook: 'r',
+  knight: 'n',
+  bishop: 'b',
+  queen: 'q',
+  king: 'k',
+};
+
+const PROMO_CHAR_TO_TYPE: Record<string, Exclude<PieceType, 'pawn' | 'king'>> = {
+  q: 'queen',
+  r: 'rook',
+  b: 'bishop',
+  n: 'knight',
+};
+
+const TYPE_TO_PROMO_CHAR: Record<string, string> = {
+  queen: 'q',
+  rook: 'r',
+  bishop: 'b',
+  knight: 'n',
+};
+
+export interface ParsedUciMove {
+  fromR: number;
+  fromC: number;
+  toR: number;
+  toC: number;
+  promotion?: Exclude<PieceType, 'pawn' | 'king'>;
+}
+
+export function computeHalfmoveClock(moveHistory: MoveHistoryEntry[]): number {
+  let halfmoves = 0;
+  for (let i = moveHistory.length - 1; i >= 0; i--) {
+    const mv = moveHistory[i]?.move;
+    if (!mv || mv.pieceType === 'pawn' || mv.capture) {
+      break;
+    }
+    halfmoves += 1;
+  }
+  return halfmoves;
+}
+
+export function boardToFen(
+  boardState: ReadonlyArray<ReadonlyArray<BoardCell | null>>,
+  currentTurn: PieceColor,
+  halfmoveClock = 0,
+  fullmoveNumber = 1
+): string {
+  const ranks: string[] = [];
+
+  for (let r = 0; r < 8; r++) {
+    let emptyCount = 0;
+    let rankStr = '';
+    const row = boardState[r] || [];
+
+    for (let c = 0; c < 8; c++) {
+      const cell = row[c] || null;
+      if (!cell) {
+        emptyCount += 1;
+      } else {
+        if (emptyCount > 0) {
+          rankStr += String(emptyCount);
+          emptyCount = 0;
+        }
+        const ch = PIECE_TO_FEN_CHAR[cell.type] || 'p';
+        rankStr += cell.color === 'w' ? ch.toUpperCase() : ch;
+      }
+    }
+
+    if (emptyCount > 0) {
+      rankStr += String(emptyCount);
+    }
+    ranks.push(rankStr);
+  }
+
+  let castling = '';
+  const wKing = boardState[7]?.[4];
+  if (wKing && wKing.type === 'king' && wKing.color === 'w' && !wKing.hasMoved) {
+    const wKRook = boardState[7]?.[7];
+    if (wKRook && wKRook.type === 'rook' && wKRook.color === 'w' && !wKRook.hasMoved) {
+      castling += 'K';
+    }
+    const wQRook = boardState[7]?.[0];
+    if (wQRook && wQRook.type === 'rook' && wQRook.color === 'w' && !wQRook.hasMoved) {
+      castling += 'Q';
+    }
+  }
+
+  const bKing = boardState[0]?.[4];
+  if (bKing && bKing.type === 'king' && bKing.color === 'b' && !bKing.hasMoved) {
+    const bKRook = boardState[0]?.[7];
+    if (bKRook && bKRook.type === 'rook' && bKRook.color === 'b' && !bKRook.hasMoved) {
+      castling += 'k';
+    }
+    const bQRook = boardState[0]?.[0];
+    if (bQRook && bQRook.type === 'rook' && bQRook.color === 'b' && !bQRook.hasMoved) {
+      castling += 'q';
+    }
+  }
+
+  const castlingField = castling || '-';
+  const activeColor = currentTurn === 'b' ? 'b' : 'w';
+  // The 3D board move rules do not implement en passant captures, so keep '-' to avoid illegal replies.
+  const enPassantField = '-';
+  const safeHalfmove = Math.max(0, Math.floor(halfmoveClock));
+  const safeFullmove = Math.max(1, Math.floor(fullmoveNumber));
+
+  return `${ranks.join('/')} ${activeColor} ${castlingField} ${enPassantField} ${safeHalfmove} ${safeFullmove}`;
+}
+
+export function parseUciMove(uci: string | null | undefined): ParsedUciMove | null {
+  if (!uci || typeof uci !== 'string') return null;
+  const trimmed = uci.trim().toLowerCase();
+  if (trimmed === '(none)' || trimmed === '0000') return null;
+
+  const match = /^([a-h])([1-8])([a-h])([1-8])([qrbn])?$/.exec(trimmed);
+  if (!match) return null;
+
+  const fromC = match[1].charCodeAt(0) - 97;
+  const fromR = 8 - Number(match[2]);
+  const toC = match[3].charCodeAt(0) - 97;
+  const toR = 8 - Number(match[4]);
+  const promoChar = match[5];
+
+  const parsed: ParsedUciMove = { fromR, fromC, toR, toC };
+  if (promoChar && PROMO_CHAR_TO_TYPE[promoChar]) {
+    parsed.promotion = PROMO_CHAR_TO_TYPE[promoChar];
+  }
+  return parsed;
+}
+
+export function toUciMove(
+  fromR: number,
+  fromC: number,
+  toR: number,
+  toC: number,
+  promotion?: string
+): string {
+  const fFile = String.fromCharCode(97 + fromC);
+  const fRank = String(8 - fromR);
+  const tFile = String.fromCharCode(97 + toC);
+  const tRank = String(8 - toR);
+  const promo = promotion && TYPE_TO_PROMO_CHAR[promotion] ? TYPE_TO_PROMO_CHAR[promotion] : '';
+  return `${fFile}${fRank}${tFile}${tRank}${promo}`;
+}
+
+export function buildSearchCommands(fen: string, difficultyId: DifficultyId): string[] {
+  const preset = DIFFICULTY_PRESETS[normalizeDifficultyId(difficultyId)];
+  const cmds: string[] = [
+    `setoption name Skill Level value ${preset.skillLevel}`,
+    `setoption name UCI_LimitStrength value ${preset.limitStrength ? 'true' : 'false'}`,
+  ];
+  if (preset.limitStrength) {
+    cmds.push(`setoption name UCI_Elo value ${preset.elo}`);
+  }
+  cmds.push(`position fen ${fen}`);
+  if (typeof preset.maxDepth === 'number') {
+    cmds.push(`go depth ${preset.maxDepth} movetime ${preset.movetimeMs}`);
+  } else {
+    cmds.push(`go movetime ${preset.movetimeMs}`);
+  }
+  return cmds;
+}
