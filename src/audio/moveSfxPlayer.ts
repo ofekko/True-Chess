@@ -18,6 +18,7 @@ export const EVENT_SFX_FILES = {
   promote: 'assets/aistudio/promote_b5a0a380.opus',
   drag: 'assets/aistudio/drag_b4b18bb1.opus',
   notify: 'assets/aistudio/notify_99775d76.opus',
+  bump: 'assets/aistudio/bump_b2b88dd0.opus',
 } as const;
 
 export type EventSfxName = keyof typeof EVENT_SFX_FILES;
@@ -28,6 +29,10 @@ export const EVENT_SFX_PITCH_SPREAD = 0.05;
 export function randomPlaybackRate(rng: () => number = Math.random, spread: number = EVENT_SFX_PITCH_SPREAD): number {
   return 1 + (rng() * 2 - 1) * spread;
 }
+
+/** Pieces bumping each other: wider pitch spread (±7%) plus volume jitter so repeats never sound identical. */
+export const BUMP_SFX_PITCH_SPREAD = 0.07;
+export const BUMP_SFX_VOLUME_JITTER = 0.15;
 
 /** Volume of the layered piece-travel sound. */
 export const DRAG_SFX_VOLUME = 0.3;
@@ -245,10 +250,13 @@ export class MoveSfxPlayer {
    * Plays a single-variation event sound with a slight random pitch (playbackRate 0.95–1.05).
    * Returns the playbackRate used, or null if the sound is unknown. Honors mute like move sounds.
    */
-  public playEventSound(name: EventSfxName, options: { volume?: number } = {}): number | null {
+  public playEventSound(
+    name: EventSfxName,
+    options: { volume?: number; pitchSpread?: number } = {}
+  ): number | null {
     const idx = this.eventNames.indexOf(name);
     if (idx < 0) return null;
-    const rate = randomPlaybackRate(this.rng);
+    const rate = randomPlaybackRate(this.rng, options.pitchSpread ?? EVENT_SFX_PITCH_SPREAD);
     this.eventPlayCount += 1;
     this.lastEvent = name;
     this.lastEventRate = rate;
@@ -264,6 +272,17 @@ export class MoveSfxPlayer {
   public playCheckmate(options: { volume?: number } = {}) { return this.playEventSound('checkmate', options); }
   public playPromote(options: { volume?: number } = {}) { return this.playEventSound('promote', options); }
   public playDrag(options: { volume?: number } = {}) { return this.playEventSound('drag', options); }
+  /**
+   * Very quiet contact sound when pieces bump. The caller passes a strength-scaled volume
+   * (about 0.12–0.2); this adds ±15% volume jitter and ±7% pitch on every play.
+   */
+  public playBump(options: { volume?: number } = {}) {
+    const jitter = 1 + (this.rng() * 2 - 1) * BUMP_SFX_VOLUME_JITTER;
+    return this.playEventSound('bump', {
+      volume: (options.volume ?? 0.15) * jitter,
+      pitchSpread: BUMP_SFX_PITCH_SPREAD,
+    });
+  }
   /** Preloaded and exposed, but intentionally not triggered anywhere in the game yet. */
   public playNotify(options: { volume?: number } = {}) { return this.playEventSound('notify', options); }
 

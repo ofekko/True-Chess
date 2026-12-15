@@ -1171,3 +1171,8 @@ body.cinematic-ui-hidden #ai-negotiation-banner {
   }
 }
 
+
+.settings-toggle.is-disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}

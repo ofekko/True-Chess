@@ -3,6 +3,7 @@ import {
   DIFFICULTY_LEVEL_OPTIONS,
   PIECE_SKIN_OPTIONS,
   gameSettings,
+  resolveCapturePresentation,
   type SideColor,
 } from './settings/gameSettings';
 
@@ -35,6 +36,7 @@ function LevelSelect({ color, label, value }: { color: SideColor; label: string;
 
 export default function SettingsMenu() {
   const settings = useGameSettings();
+  const cinematicsActive = resolveCapturePresentation(settings).duel;
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
@@ -101,18 +103,57 @@ export default function SettingsMenu() {
             </button>
           </div>
 
-          <label className="settings-toggle" htmlFor="settings-cinematic-override">
+          <div className="settings-section-label">Motion</div>
+          <label className="settings-toggle" htmlFor="settings-disable-animations">
+            <input
+              type="checkbox"
+              role="switch"
+              id="settings-disable-animations"
+              checked={settings.disablePieceAnimations}
+              onChange={(e) => gameSettings.setDisablePieceAnimations(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Disable piece animations</span>
+              <span className="settings-hint">
+                Pieces move straight to their square with no travel, lean, turning or bump reactions.
+              </span>
+            </span>
+          </label>
+
+          <div className="settings-section-label">Captures</div>
+          <label className="settings-toggle" htmlFor="settings-disable-cinematics">
+            <input
+              type="checkbox"
+              role="switch"
+              id="settings-disable-cinematics"
+              checked={settings.disableCinematicCaptures}
+              onChange={(e) => gameSettings.setDisableCinematicCaptures(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Disable cinematic captures</span>
+              <span className="settings-hint">Skips the duel and its camera; the captured piece just shatters.</span>
+            </span>
+          </label>
+
+          <label
+            className={'settings-toggle' + (cinematicsActive ? '' : ' is-disabled')}
+            htmlFor="settings-cinematic-override"
+          >
             <input
               type="checkbox"
               role="switch"
               id="settings-cinematic-override"
               checked={settings.cinematicOverrideFreeCam}
+              disabled={!cinematicsActive}
+              aria-describedby="settings-cinematic-override-hint"
               onChange={(e) => gameSettings.setCinematicOverrideFreeCam(e.target.checked)}
             />
             <span className="settings-toggle-text">
               <span className="settings-label">Cinematic captures override free cam</span>
-              <span className="settings-hint">
-                On: a capture takes the camera and then returns it exactly where it was. Off: your camera stays put.
+              <span className="settings-hint" id="settings-cinematic-override-hint">
+                {cinematicsActive
+                  ? 'On: a capture takes the camera and then returns it exactly where it was. Off: your camera stays put.'
+                  : 'Not used while cinematic captures or piece animations are off.'}
               </span>
             </span>
           </label>

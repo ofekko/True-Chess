@@ -25,6 +25,8 @@ export const SETTINGS_KEYS = {
   aiLevelWhite: 'wizard_chess_ai_level_white',
   aiLevelBlack: 'wizard_chess_ai_level_black',
   pieceSkin: 'wizard_chess_piece_skin',
+  disablePieceAnimations: 'wizard_chess_disable_piece_animations',
+  disableCinematicCaptures: 'wizard_chess_disable_cinematic_captures',
   /** Single-difficulty key written by earlier versions; used as the default for both sides. */
   legacyAiDifficulty: 'wizard_chess_ai_difficulty',
 } as const;
@@ -39,6 +41,10 @@ export interface GameSettings {
   aiLevelWhite: DifficultyId;
   aiLevelBlack: DifficultyId;
   pieceSkin: PieceSkin;
+  /** Off by default: pieces move directly with no travel, lean, turn or bump animation. */
+  disablePieceAnimations: boolean;
+  /** Off by default: captures skip the duel choreography and camera. */
+  disableCinematicCaptures: boolean;
 }
 
 export const DIFFICULTY_LEVEL_OPTIONS: ReadonlyArray<{ id: DifficultyId; label: string }> = (
@@ -86,6 +92,9 @@ export function loadGameSettings(storage: KeyValueStorage | null = getDefaultSto
     aiLevelWhite: isDifficultyId(white) ? white : legacy,
     aiLevelBlack: isDifficultyId(black) ? black : legacy,
     pieceSkin: normalizePieceSkin(safeGet(storage, SETTINGS_KEYS.pieceSkin)),
+    // OFF unless explicitly stored as 'true'
+    disablePieceAnimations: safeGet(storage, SETTINGS_KEYS.disablePieceAnimations) === 'true',
+    disableCinematicCaptures: safeGet(storage, SETTINGS_KEYS.disableCinematicCaptures) === 'true',
   };
 }
 
@@ -101,6 +110,8 @@ export interface GameSettingsStore {
   /** Sets the same level for both sides (legacy single-difficulty API). */
   setAiLevelBothSides(level: string): void;
   setPieceSkin(skin: string): void;
+  setDisablePieceAnimations(value: boolean): void;
+  setDisableCinematicCaptures(value: boolean): void;
 }
 
 export function createGameSettingsStore(
@@ -143,6 +154,14 @@ export function createGameSettingsStore(
       safeSet(storage, SETTINGS_KEYS.pieceSkin, id);
       if (id !== state.pieceSkin) commit({ ...state, pieceSkin: id });
     },
+    setDisablePieceAnimations(value) {
+      safeSet(storage, SETTINGS_KEYS.disablePieceAnimations, value ? 'true' : 'false');
+      commit({ ...state, disablePieceAnimations: Boolean(value) });
+    },
+    setDisableCinematicCaptures(value) {
+      safeSet(storage, SETTINGS_KEYS.disableCinematicCaptures, value ? 'true' : 'false');
+      commit({ ...state, disableCinematicCaptures: Boolean(value) });
+    },
   };
 }
 
@@ -150,3 +169,15 @@ export function createGameSettingsStore(
 export const gameSettings: GameSettingsStore = createGameSettingsStore();
 
 export { DEFAULT_DIFFICULTY };
+
+/**
+ * Effective capture presentation for the current settings. Cinematics need piece animation;
+ * the free-cam override only matters when the duel actually runs.
+ */
+export function resolveCapturePresentation(settings: GameSettings): {
+  duel: boolean;
+  overrideFreeCam: boolean;
+} {
+  const duel = !settings.disablePieceAnimations && !settings.disableCinematicCaptures;
+  return { duel, overrideFreeCam: duel && settings.cinematicOverrideFreeCam };
+}
