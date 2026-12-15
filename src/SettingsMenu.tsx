@@ -1,0 +1,129 @@
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import {
+  DIFFICULTY_LEVEL_OPTIONS,
+  gameSettings,
+  type SideColor,
+} from './settings/gameSettings';
+
+function useGameSettings() {
+  return useSyncExternalStore(gameSettings.subscribe, gameSettings.get, gameSettings.get);
+}
+
+function LevelSelect({ color, label, value }: { color: SideColor; label: string; value: string }) {
+  const id = color === 'w' ? 'settings-ai-level-white' : 'settings-ai-level-black';
+  return (
+    <div className="settings-row">
+      <label className="settings-label" htmlFor={id}>
+        {label}
+      </label>
+      <select
+        className="hud-select settings-select"
+        id={id}
+        value={value}
+        onChange={(e) => gameSettings.setAiLevel(color, e.target.value)}
+      >
+        {DIFFICULTY_LEVEL_OPTIONS.map((opt) => (
+          <option key={opt.id} value={opt.id}>
+            {opt.label}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
+}
+
+export default function SettingsMenu() {
+  const settings = useGameSettings();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const onPointerDown = (e: PointerEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(e.target as Node)) setOpen(false);
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setOpen(false);
+        buttonRef.current?.focus();
+      }
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown);
+      document.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open]);
+
+  return (
+    <div className="settings-wrap" ref={wrapRef}>
+      <button
+        type="button"
+        className={`settings-btn ${open ? 'active' : ''}`}
+        id="btn-settings"
+        ref={buttonRef}
+        aria-label="Settings"
+        title="Settings"
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-controls="settings-panel"
+        onClick={() => setOpen((prev) => !prev)}
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" focusable="false">
+          <circle cx="12" cy="12" r="3.2" />
+          <path d="M19.4 15a1.7 1.7 0 0 0 .34 1.87l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.7 1.7 0 0 0-1.87-.34 1.7 1.7 0 0 0-1.03 1.56V21a2 2 0 1 1-4 0v-.09a1.7 1.7 0 0 0-1.11-1.56 1.7 1.7 0 0 0-1.87.34l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.7 1.7 0 0 0 .34-1.87 1.7 1.7 0 0 0-1.56-1.03H3a2 2 0 1 1 0-4h.09a1.7 1.7 0 0 0 1.56-1.11 1.7 1.7 0 0 0-.34-1.87l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.7 1.7 0 0 0 1.87.34h.01A1.7 1.7 0 0 0 10 3.09V3a2 2 0 1 1 4 0v.09a1.7 1.7 0 0 0 1.03 1.56 1.7 1.7 0 0 0 1.87-.34l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.7 1.7 0 0 0-.34 1.87v.01A1.7 1.7 0 0 0 20.91 10H21a2 2 0 1 1 0 4h-.09a1.7 1.7 0 0 0-1.56 1.03z" />
+        </svg>
+      </button>
+
+      {open && (
+        <div
+          className="settings-panel"
+          id="settings-panel"
+          role="dialog"
+          aria-label="Settings"
+          data-settings-panel
+        >
+          <div className="settings-header">
+            <span className="settings-title">Settings</span>
+            <button
+              type="button"
+              className="settings-close"
+              aria-label="Close settings"
+              onClick={() => {
+                setOpen(false);
+                buttonRef.current?.focus();
+              }}
+            >
+              ✕
+            </button>
+          </div>
+
+          <label className="settings-toggle" htmlFor="settings-cinematic-override">
+            <input
+              type="checkbox"
+              role="switch"
+              id="settings-cinematic-override"
+              checked={settings.cinematicOverrideFreeCam}
+              onChange={(e) => gameSettings.setCinematicOverrideFreeCam(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Cinematic captures override free cam</span>
+              <span className="settings-hint">
+                On: a capture takes the camera and then returns it exactly where it was. Off: your camera stays put.
+              </span>
+            </span>
+          </label>
+
+          <div className="settings-section-label">AI strength</div>
+          <LevelSelect color="w" label="White AI level" value={settings.aiLevelWhite} />
+          <LevelSelect color="b" label="Black AI level" value={settings.aiLevelBlack} />
+          <div className="settings-hint">
+            Each side plays at its own level in AI vs AI, and the AI uses its own colour's level when you play.
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

@@ -67,7 +67,7 @@ export const DIFFICULTY_PRESETS: Record<DifficultyId, DifficultyPreset> = {
 export const DEFAULT_DIFFICULTY: DifficultyId = 'club';
 
 export function normalizeDifficultyId(value: string | null | undefined): DifficultyId {
-  if (value && value in DIFFICULTY_PRESETS) {
+  if (value && Object.prototype.hasOwnProperty.call(DIFFICULTY_PRESETS, value)) {
     return value as DifficultyId;
   }
   return DEFAULT_DIFFICULTY;

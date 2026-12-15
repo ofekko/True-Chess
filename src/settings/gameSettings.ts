@@ -1,0 +1,130 @@
+import {
+  DEFAULT_DIFFICULTY,
+  DIFFICULTY_PRESETS,
+  normalizeDifficultyId,
+  type DifficultyId,
+} from '../chess/stockfishProtocol.ts';
+
+export type SideColor = 'w' | 'b';
+
+export const SETTINGS_KEYS = {
+  cinematicOverrideFreeCam: 'wizard_chess_cinematic_override_free_cam',
+  aiLevelWhite: 'wizard_chess_ai_level_white',
+  aiLevelBlack: 'wizard_chess_ai_level_black',
+  /** Single-difficulty key written by earlier versions; used as the default for both sides. */
+  legacyAiDifficulty: 'wizard_chess_ai_difficulty',
+} as const;
+
+export interface KeyValueStorage {
+  getItem(key: string): string | null;
+  setItem(key: string, value: string): void;
+}
+
+export interface GameSettings {
+  cinematicOverrideFreeCam: boolean;
+  aiLevelWhite: DifficultyId;
+  aiLevelBlack: DifficultyId;
+}
+
+export const DIFFICULTY_LEVEL_OPTIONS: ReadonlyArray<{ id: DifficultyId; label: string }> = (
+  Object.keys(DIFFICULTY_PRESETS) as DifficultyId[]
+).map((id) => ({ id, label: DIFFICULTY_PRESETS[id].label }));
+
+/** localStorage, or null when it is unavailable (privacy modes, sandboxed frames, SSR/node). */
+export function getDefaultStorage(): KeyValueStorage | null {
+  try {
+    return typeof localStorage === 'undefined' ? null : localStorage;
+  } catch {
+    return null;
+  }
+}
+
+function safeGet(storage: KeyValueStorage | null, key: string): string | null {
+  try {
+    return storage ? storage.getItem(key) : null;
+  } catch {
+    return null;
+  }
+}
+
+function safeSet(storage: KeyValueStorage | null, key: string, value: string): void {
+  try {
+    storage?.setItem(key, value);
+  } catch {
+    // Storage may be full or blocked; the in-memory value still applies for this session.
+  }
+}
+
+function isDifficultyId(value: string | null): value is DifficultyId {
+  return value !== null && Object.prototype.hasOwnProperty.call(DIFFICULTY_PRESETS, value);
+}
+
+export function loadGameSettings(storage: KeyValueStorage | null = getDefaultStorage()): GameSettings {
+  const rawOverride = safeGet(storage, SETTINGS_KEYS.cinematicOverrideFreeCam);
+  const legacy = normalizeDifficultyId(safeGet(storage, SETTINGS_KEYS.legacyAiDifficulty));
+  const white = safeGet(storage, SETTINGS_KEYS.aiLevelWhite);
+  const black = safeGet(storage, SETTINGS_KEYS.aiLevelBlack);
+  return {
+    // ON unless explicitly stored as 'false'
+    cinematicOverrideFreeCam: rawOverride !== 'false',
+    // A missing or corrupt per-side value falls back to the level that was in effect before
+    aiLevelWhite: isDifficultyId(white) ? white : legacy,
+    aiLevelBlack: isDifficultyId(black) ? black : legacy,
+  };
+}
+
+export function resolveAiLevel(settings: GameSettings, color: SideColor): DifficultyId {
+  return color === 'b' ? settings.aiLevelBlack : settings.aiLevelWhite;
+}
+
+export interface GameSettingsStore {
+  get(): GameSettings;
+  subscribe(listener: () => void): () => void;
+  setCinematicOverrideFreeCam(value: boolean): void;
+  setAiLevel(color: SideColor, level: string): void;
+  /** Sets the same level for both sides (legacy single-difficulty API). */
+  setAiLevelBothSides(level: string): void;
+}
+
+export function createGameSettingsStore(
+  storage: KeyValueStorage | null = getDefaultStorage()
+): GameSettingsStore {
+  let state = loadGameSettings(storage);
+  const listeners = new Set<() => void>();
+  const commit = (next: GameSettings) => {
+    state = next;
+    listeners.forEach((l) => l());
+  };
+  return {
+    get: () => state,
+    subscribe(listener) {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    setCinematicOverrideFreeCam(value) {
+      safeSet(storage, SETTINGS_KEYS.cinematicOverrideFreeCam, value ? 'true' : 'false');
+      commit({ ...state, cinematicOverrideFreeCam: Boolean(value) });
+    },
+    setAiLevel(color, level) {
+      const id = normalizeDifficultyId(level);
+      if (color === 'b') {
+        safeSet(storage, SETTINGS_KEYS.aiLevelBlack, id);
+        commit({ ...state, aiLevelBlack: id });
+      } else {
+        safeSet(storage, SETTINGS_KEYS.aiLevelWhite, id);
+        commit({ ...state, aiLevelWhite: id });
+      }
+    },
+    setAiLevelBothSides(level) {
+      const id = normalizeDifficultyId(level);
+      safeSet(storage, SETTINGS_KEYS.aiLevelWhite, id);
+      safeSet(storage, SETTINGS_KEYS.aiLevelBlack, id);
+      commit({ ...state, aiLevelWhite: id, aiLevelBlack: id });
+    },
+  };
+}
+
+/** Shared singleton used by the HUD settings panel and the engine. */
+export const gameSettings: GameSettingsStore = createGameSettingsStore();
+
+export { DEFAULT_DIFFICULTY };

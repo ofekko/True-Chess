@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { initWizardChess } from './wizardChessEngine.js';
+import SettingsMenu from './SettingsMenu';
 
 export default function App() {
   const initializedRef = useRef(false);
@@ -66,7 +67,7 @@ export default function App() {
       <div id="hud-top">
         <div className="hud-group" id="hud-left">
           <div className="brand-pill">
-            <span className="brand-title">Wizard Chess</span>
+            <SettingsMenu />
           </div>
           <div className="status-pill" id="status-pill">
             <span className="turn-dot" id="turn-dot"></span>
@@ -174,19 +175,6 @@ export default function App() {
           >
             New Game
           </button>
-          <select
-            className="hud-select"
-            id="select-ai-difficulty"
-            aria-label="Stockfish AI Difficulty"
-            title="Select Stockfish AI Difficulty"
-            defaultValue="club"
-            onChange={() => setMobileSheetOpen(false)}
-          >
-            <option value="novice">Skill: Novice</option>
-            <option value="club">Skill: Club</option>
-            <option value="master">Skill: Master</option>
-            <option value="grandmaster">Skill: GM</option>
-          </select>
 
           <div className="hud-divider" aria-hidden="true"></div>
           <div className="mobile-sheet-section-label">

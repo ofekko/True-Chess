@@ -1,0 +1,101 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createGameSettingsStore,
+  loadGameSettings,
+  resolveAiLevel,
+  SETTINGS_KEYS,
+  type KeyValueStorage,
+} from './gameSettings.ts';
+import { normalizeDifficultyId } from '../chess/stockfishProtocol.ts';
+
+function memoryStorage(initial: Record<string, string> = {}): KeyValueStorage & { data: Record<string, string> } {
+  const data = { ...initial };
+  return {
+    data,
+    getItem: (k) => (k in data ? data[k] : null),
+    setItem: (k, v) => {
+      data[k] = v;
+    },
+  };
+}
+
+const throwingStorage: KeyValueStorage = {
+  getItem() {
+    throw new Error('blocked');
+  },
+  setItem() {
+    throw new Error('blocked');
+  },
+};
+
+test('defaults: cinematic override ON, both AI levels = club (previous default)', () => {
+  const s = loadGameSettings(memoryStorage());
+  assert.equal(s.cinematicOverrideFreeCam, true);
+  assert.equal(s.aiLevelWhite, 'club');
+  assert.equal(s.aiLevelBlack, 'club');
+});
+
+test('defaults for both AI levels follow the legacy single difficulty that was in effect', () => {
+  const s = loadGameSettings(memoryStorage({ [SETTINGS_KEYS.legacyAiDifficulty]: 'master' }));
+  assert.equal(s.aiLevelWhite, 'master');
+  assert.equal(s.aiLevelBlack, 'master');
+});
+
+test('per-side levels resolve independently and persist', () => {
+  const storage = memoryStorage({ [SETTINGS_KEYS.legacyAiDifficulty]: 'master' });
+  const store = createGameSettingsStore(storage);
+  store.setAiLevel('w', 'novice');
+  store.setAiLevel('b', 'grandmaster');
+  assert.equal(resolveAiLevel(store.get(), 'w'), 'novice');
+  assert.equal(resolveAiLevel(store.get(), 'b'), 'grandmaster');
+  const reloaded = loadGameSettings(storage);
+  assert.equal(reloaded.aiLevelWhite, 'novice');
+  assert.equal(reloaded.aiLevelBlack, 'grandmaster');
+});
+
+test('bad stored values never produce an invalid level', () => {
+  for (const bad of ['', 'expert', 'toString', '__proto__', 'NOVICE', 'null']) {
+    assert.equal(normalizeDifficultyId(bad), 'club', bad);
+  }
+  const s = loadGameSettings(
+    memoryStorage({
+      [SETTINGS_KEYS.aiLevelWhite]: 'toString',
+      [SETTINGS_KEYS.aiLevelBlack]: 'nonsense',
+      [SETTINGS_KEYS.legacyAiDifficulty]: 'master',
+      [SETTINGS_KEYS.cinematicOverrideFreeCam]: 'banana',
+    })
+  );
+  assert.equal(s.aiLevelWhite, 'master');
+  assert.equal(s.aiLevelBlack, 'master');
+  assert.equal(s.cinematicOverrideFreeCam, true);
+  const store = createGameSettingsStore(memoryStorage());
+  store.setAiLevel('b', 'bogus');
+  assert.equal(store.get().aiLevelBlack, 'club');
+});
+
+test('cinematic override toggle persists and notifies subscribers', () => {
+  const storage = memoryStorage();
+  const store = createGameSettingsStore(storage);
+  let calls = 0;
+  const off = store.subscribe(() => calls++);
+  store.setCinematicOverrideFreeCam(false);
+  assert.equal(store.get().cinematicOverrideFreeCam, false);
+  assert.equal(loadGameSettings(storage).cinematicOverrideFreeCam, false);
+  store.setCinematicOverrideFreeCam(true);
+  assert.equal(loadGameSettings(storage).cinematicOverrideFreeCam, true);
+  off();
+  store.setCinematicOverrideFreeCam(false);
+  assert.equal(calls, 2);
+});
+
+test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
+  for (const storage of [null, throwingStorage]) {
+    const store = createGameSettingsStore(storage);
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club' });
+    store.setCinematicOverrideFreeCam(false);
+    store.setAiLevel('w', 'master');
+    assert.equal(store.get().cinematicOverrideFreeCam, false);
+    assert.equal(store.get().aiLevelWhite, 'master');
+  }
+});

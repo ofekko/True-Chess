@@ -184,6 +184,8 @@ export interface DuelCameraTakeoverContext {
   hasActiveTransition: boolean;
   hasHeldCameraKeys: boolean;
   isPointerDragging: boolean;
+  /** "Cinematic captures override free cam" setting: the duel takes over even from active user camera input. */
+  overrideUserCamera?: boolean;
 }
 
 export interface CameraLoopControlState {
@@ -197,10 +199,12 @@ export type CameraLoopMode = 'duel' | 'transition' | 'keyboard' | 'orbit' | 'idl
 
 /**
  * Only capture duels should temporarily animate the camera, and never if the user
- * is already mid-transition, flying with keys, or dragging OrbitControls.
+ * is already mid-transition, flying with keys, or dragging OrbitControls, unless the user setting
+ * "cinematic captures override free cam" is on, in which case the duel always takes the camera.
  */
 export function shouldDuelTakeCameraControl(ctx: DuelCameraTakeoverContext): boolean {
   if (!ctx.isCapture) return false;
+  if (ctx.overrideUserCamera) return true;
   if (ctx.hasActiveTransition || ctx.hasHeldCameraKeys || ctx.isPointerDragging) {
     return false;
   }

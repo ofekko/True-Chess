@@ -146,3 +146,12 @@ test('resolveCameraLoopMode never blocks transitions, keyboard flight, or orbit 
   );
 });
 
+
+test('shouldDuelTakeCameraControl: override setting lets a capture take over active free-cam, never a normal move', () => {
+  const busy = { hasActiveTransition: true, hasHeldCameraKeys: true, isPointerDragging: true };
+  assert.equal(shouldDuelTakeCameraControl({ isCapture: true, ...busy, overrideUserCamera: true }), true);
+  assert.equal(shouldDuelTakeCameraControl({ isCapture: true, ...busy, overrideUserCamera: false }), false);
+  assert.equal(shouldDuelTakeCameraControl({ isCapture: true, ...busy }), false);
+  assert.equal(shouldDuelTakeCameraControl({ isCapture: false, ...busy, overrideUserCamera: true }), false);
+});
+

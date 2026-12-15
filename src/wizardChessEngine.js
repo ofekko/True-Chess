@@ -15,6 +15,7 @@ import {
 import {
   analyzeBoardMaterialForStalemate,
   evaluateAiStalemateResponse,
+  isRepetitionShuffle,
   shouldAiOfferStalemate,
 } from './chess/aiStalemateNegotiation';
 import {
@@ -23,7 +24,8 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
-import { MoveSfxPlayer } from './audio/moveSfxPlayer';
+import { gameSettings, resolveAiLevel } from './settings/gameSettings';
+import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
   CATHEDRAL_LIGHTING_PALETTE,
@@ -1445,7 +1447,8 @@ export function initWizardChess() {
     let aiTimer = null;
     let aiThinking = false;
     let aiSearchEpoch = 0;
-    let aiDifficulty = normalizeDifficultyId(localStorage.getItem('wizard_chess_ai_difficulty'));
+    // AI strength is configured per colour in the HUD settings panel (src/settings/gameSettings.ts)
+    const getAiLevel = (color) => normalizeDifficultyId(resolveAiLevel(gameSettings.get(), color));
     let lastAiEngineUsed = 'stockfish-19-lite';
     let lastAiDepth = null;
     let boardInitialized = false;
@@ -1460,17 +1463,9 @@ export function initWizardChess() {
     window.addEventListener('pointerdown', unlockMoveSfx, { passive: true });
     window.addEventListener('keydown', unlockMoveSfx, { passive: true });
 
+    // Legacy single-difficulty API (test hooks): applies the same level to both colours
     function setAIDifficulty(nextDiff) {
-      aiDifficulty = normalizeDifficultyId(nextDiff);
-      try {
-        localStorage.setItem('wizard_chess_ai_difficulty', aiDifficulty);
-      } catch {
-        // Ignore storage errors in restricted contexts
-      }
-      const sel = document.getElementById('select-ai-difficulty');
-      if (sel && sel.value !== aiDifficulty) {
-        sel.value = aiDifficulty;
-      }
+      gameSettings.setAiLevelBothSides(nextDiff);
       updateTurnUI();
     }
 
@@ -1497,7 +1492,14 @@ export function initWizardChess() {
     let activeDuelSavedCam = null;
     let duelCameraActive = false;
 
+    // While a cinematic capture owns the camera under the "override free cam" setting, camera input
+    // (keys, drag, wheel, presets) is ignored so it cannot fight the duel; the pose is restored afterwards.
+    function isDuelUserLocked() {
+      return duelCameraActive && gameSettings.get().cinematicOverrideFreeCam;
+    }
+
     function yieldDuelCameraControl() {
+      if (isDuelUserLocked()) return;
       if (!duelCameraActive && !activeDuelSavedCam) return;
       duelCameraActive = false;
       activeDuelSavedCam = null;
@@ -1514,6 +1516,7 @@ export function initWizardChess() {
     }
 
     function smoothCameraTo(targetPos, targetLookAt, duration = 0.75) {
+      if (isDuelUserLocked()) return;
       yieldDuelCameraControl();
       flushOrbitControlsDamping();
       const clampedPos = targetPos.clone();
@@ -2322,8 +2325,11 @@ export function initWizardChess() {
       const moveHeading = Math.atan2(dx, dz);
       piece.mesh.rotation.y = moveHeading;
       playPieceClip(piece, 'Move', true, 0.10);
-      moveSfxPlayer.playMoveSound({ volume: 0.84 });
-      moveSfxPlayer.playDrag({ volume: 0.45 }); // layered travel sound; every human/AI/remote/scripted move goes through here
+      // Every human/AI/remote/scripted move goes through here: castling = castle sound only, knights = no drag
+      const startSfx = getMoveStartSfxPlan(piece.type, isCastlingMove);
+      if (startSfx.move) moveSfxPlayer.playMoveSound({ volume: 0.84 });
+      if (startSfx.drag) moveSfxPlayer.playDrag({ volume: DRAG_SFX_VOLUME });
+      if (startSfx.castle) moveSfxPlayer.playCastle({ volume: 0.8 });
 
       // Detect Castling (King moves 2 files horizontally: e1->g1/c1 or e8->g8/c8) and animate the Rook simultaneously
       const isCastling = piece.type === 'king' && fromR === toR && Math.abs(toC - fromC) === 2;
@@ -2337,8 +2343,6 @@ export function initWizardChess() {
         const rDz = castleRookEndPos.z - castleRookStartPos.z;
         castleRook.mesh.rotation.y = Math.atan2(rDx, rDz);
         playPieceClip(castleRook, 'Move', true, 0.10);
-        // Castle sound replaces the rook's extra move thunk, layered with the king's move sound
-        setTimeout(() => moveSfxPlayer.playCastle({ volume: 0.8 }), 110);
       }
 
       // Defending enemy statue turns to face the incoming attacker shield-to-shield
@@ -2494,6 +2498,11 @@ export function initWizardChess() {
         piece.mesh.position.set(bx, by, bz);
       }
 
+      // With the override setting on, settle any OrbitControls damping first so the pose saved here
+      // (and restored after the duel) is exactly where the user's camera rests
+      const overrideFreeCam = isCapture && gameSettings.get().cinematicOverrideFreeCam;
+      if (overrideFreeCam) flushOrbitControlsDamping();
+
       // Save Player Camera State for Smooth Eased Entry & Return
       const savedCamPos = camera.position.clone();
       const savedTarget = orbitControls.target.clone();
@@ -2586,10 +2595,15 @@ export function initWizardChess() {
           isCapture: true,
           hasActiveTransition: Boolean(activeCamTransition),
           hasHeldCameraKeys: heldCameraKeys.size > 0,
-          isPointerDragging: shiftDragState.active
+          isPointerDragging: shiftDragState.active,
+          overrideUserCamera: overrideFreeCam
         });
         duelCameraActive = takeDuelCam;
         if (takeDuelCam) {
+          // Free-cam keyboard flight is suspended for the duel; drop its momentum so it cannot drift afterwards
+          keyMoveVelocity.set(0, 0, 0);
+          keyRotVelocity.yaw = 0;
+          keyRotVelocity.pitch = 0;
           activeDuelSavedCam = {
             pos: savedCamPos.clone(),
             target: savedTarget.clone()
@@ -3062,12 +3076,14 @@ export function initWizardChess() {
         Math.floor(moveHistory.length / 2) + 1
       );
 
+      // The AI playing this turn uses its own colour's level for both its search and its draw judgement
+      const aiLevel = getAiLevel(turnAtStart);
       aiThinking = true;
       updateTurnUI();
 
       let sfResult = null;
       try {
-        sfResult = await stockfishClient.getBestMove(fen, aiDifficulty, 3500);
+        sfResult = await stockfishClient.getBestMove(fen, aiLevel, 3500);
       } catch {
         sfResult = null;
       }
@@ -3097,7 +3113,8 @@ export function initWizardChess() {
             evalCp,
             mateIn,
             boardSummary,
-            responderMaterialLead
+            responderMaterialLead,
+            difficulty: aiLevel
           });
           const responderName = turnAtStart === 'w' ? 'White AI' : 'Black AI';
           aiStalemateState.pendingOfferBy = null;
@@ -3131,7 +3148,9 @@ export function initWizardChess() {
             evalCp,
             mateIn,
             boardSummary,
-            lastDeclinedHalfmove: aiStalemateState.lastDeclinedHalfmove
+            lastDeclinedHalfmove: aiStalemateState.lastDeclinedHalfmove,
+            difficulty: aiLevel,
+            isRepetitionShuffle: isRepetitionShuffle(moveHistory.map((h) => h.move))
           });
           if (offerDecision.offer) {
             const offererName = turnAtStart === 'w' ? 'White AI' : 'Black AI';
@@ -4066,6 +4085,7 @@ export function initWizardChess() {
 
     function isTypingInInput(el) {
       if (!el) return false;
+      if (el.closest && el.closest('[data-settings-panel]')) return true;
       const tag = (el.tagName || '').toUpperCase();
       if (tag === 'TEXTAREA' || el.isContentEditable) return true;
       if (tag === 'INPUT') {
@@ -4483,7 +4503,8 @@ export function initWizardChess() {
       }
 
       document.body.dataset.aiEngine = lastAiEngineUsed;
-      document.body.dataset.aiDifficulty = aiDifficulty;
+      document.body.dataset.aiLevelWhite = getAiLevel('w');
+      document.body.dataset.aiLevelBlack = getAiLevel('b');
       document.body.dataset.aiThinking = aiThinking ? 'true' : 'false';
       document.body.dataset.aiSelfPlay = aiSelfPlay ? 'true' : 'false';
       document.body.dataset.stockfishStatus = stockfishClient.getStatus();
@@ -4504,10 +4525,6 @@ export function initWizardChess() {
       if (btnSideToggle) {
         btnSideToggle.style.display = 'inline-flex';
         btnSideToggle.textContent = playerColor === 'w' ? 'Play as Black' : 'Play as White';
-      }
-      const diffSelect = document.getElementById('select-ai-difficulty');
-      if (diffSelect && diffSelect.value !== aiDifficulty) {
-        diffSelect.value = aiDifficulty;
       }
       if (roomPill) {
         roomPill.style.display = 'none';
@@ -5003,6 +5020,7 @@ export function initWizardChess() {
     let cathedralWideSide = 'north'; // toggles 'north' (Rose Window) <-> 'south' (Narthex Triptych) on repeat click of Cathedral
 
     function setCameraPose(posArr, targetArr) {
+      if (isDuelUserLocked()) return;
       yieldDuelCameraControl();
       activeCamTransition = null;
       if (Array.isArray(posArr) && posArr.length === 3) {
@@ -5094,14 +5112,6 @@ export function initWizardChess() {
     document.getElementById('btn-revert')?.addEventListener('click', () => {
       revertPreviousMove();
     });
-
-    const diffSelectEl = document.getElementById('select-ai-difficulty');
-    if (diffSelectEl) {
-      diffSelectEl.value = aiDifficulty;
-      diffSelectEl.addEventListener('change', (e) => {
-        setAIDifficulty(e.target.value);
-      });
-    }
 
     document.getElementById('btn-side-toggle')?.addEventListener('click', () => {
       if (gameMode !== 'single') return;
@@ -5410,7 +5420,7 @@ export function initWizardChess() {
         playerColor,
         currentTurn,
         aiSelfPlay,
-        aiDifficulty,
+        aiLevels: { w: getAiLevel('w'), b: getAiLevel('b') },
         aiThinking,
         aiEngine: lastAiEngineUsed,
         aiSearchDepth: lastAiDepth,
