@@ -26,7 +26,7 @@ import {
 } from './chess/gameHudState';
 import { gameSettings, normalizePieceSkin, resolveAiLevel, resolveCapturePresentation } from './settings/gameSettings';
 import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
-import { shortestAngleDelta, smootherStep } from './motion/springs';
+import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
 import { BumpSoundGate, detectBumps } from './motion/bumps';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
@@ -1852,6 +1852,7 @@ export function initWizardChess() {
     let scriptCursor = 0;
     let moveHistory = [];
     let preMoveHighlightTask = null;
+    let kingFallTween = null;
     let checkmateState = {
       active: false,
       bannerVisible: false,
@@ -1936,6 +1937,7 @@ export function initWizardChess() {
     setInterval(advanceGameTimer, 250);
 
     function clearCheckmateSequence() {
+      cancelKingFallTween();
       checkmateState.active = false;
       checkmateState.bannerVisible = false;
       checkmateState.defeatedColor = null;
@@ -1946,6 +1948,13 @@ export function initWizardChess() {
       if (overlay) {
         overlay.classList.remove('visible');
       }
+    }
+
+    function cancelKingFallTween() {
+      if (!kingFallTween) return;
+      const i = activeMoveTweens.indexOf(kingFallTween);
+      if (i >= 0) activeMoveTweens.splice(i, 1);
+      kingFallTween = null;
     }
 
     function captureBoardSnapshot() {
@@ -2498,6 +2507,8 @@ export function initWizardChess() {
       // Visual-only motion settings (never affect game state): turn-in-place lead, duel vs direct capture
       const motionSettings = gameSettings.get();
       const animsEnabled = !motionSettings.disablePieceAnimations;
+      // Re-read every frame in stepMove: the motion layer follows the setting live, so the move must too
+      let animsNow = animsEnabled;
       const capturePresentation = resolveCapturePresentation(motionSettings);
       const duelCapture = isCapture && capturePresentation.duel;
       const visualHeadingBefore = piece.motion ? piece.motion.heading.value : moveHeading;
@@ -2620,7 +2631,7 @@ export function initWizardChess() {
         }
       }
       function processMoverBumps(prevX, prevZ, baseHeight) {
-        if (!animsEnabled || bumpBodies.length === 0) return;
+        if (!animsNow || bumpBodies.length === 0) return;
         const sdt = Math.max(1e-3, lastStepDt);
         const x = piece.mesh.position.x;
         const z = piece.mesh.position.z;
@@ -2672,7 +2683,7 @@ export function initWizardChess() {
         const prevMoverZ = piece.mesh.position.z;
         // Knights hop (anticipation, airtime, landing); everything else uses quintic smootherstep
         // (zero velocity and acceleration at both ends) so starts and stops never jerk
-        const hop = piece.type === 'knight' && animsEnabled ? knightHopProfile(u) : null;
+        const hop = piece.type === 'knight' && animsNow ? knightHopProfile(u) : null;
         const ease = hop ? hop.travel : duelCapture ? (0.28 * u + 0.72 * smootherStep(u)) : smootherStep(u);
         let bx = fromVec.x + (toVec.x - fromVec.x) * ease;
         let bz = fromVec.z + (toVec.z - fromVec.z) * ease;
@@ -3010,12 +3021,22 @@ export function initWizardChess() {
         prevGameOver: gameOver
       };
 
+      // Animations switched off while a cinematic duel is in flight: play the rest of the duel through in
+      // this frame (same code path, so contact, shatter and the camera restore all still run), then finish.
       function stepMove(dt) {
+        animsNow = !gameSettings.get().disablePieceAnimations;
+        if (animsNow || !duelCapture) return stepMoveFrame(dt);
+        let done = false;
+        for (let i = 0; i < 400 && !done; i++) done = stepMoveFrame(0.05);
+        return done;
+      }
+
+      function stepMoveFrame(dt) {
         rawElapsed += dt;
         lastStepDt = dt;
         // Turn toward the target first (turnLead), then travel. With animations off the move resolves
-        // on its first frame; game state still changes only in finishMove().
-        elapsed = animsEnabled ? Math.max(0, rawElapsed - turnLead) : totalDuration;
+        // on its next frame, live; game state still changes only in finishMove().
+        elapsed = resolveMoveElapsed(rawElapsed, turnLead, totalDuration, animsNow || duelCapture);
 
         if (!duelCapture) {
           const u = Math.min(1, elapsed / totalDuration);
@@ -3031,7 +3052,7 @@ export function initWizardChess() {
             }
           }
           if (isCastling && castleRook && castleRook.mesh) {
-            const rEase = animsEnabled ? smootherStep(u) : 1;
+            const rEase = animsNow ? smootherStep(u) : 1;
             castleRook.mesh.position.set(
               castleRookStartPos.x + (castleRookEndPos.x - castleRookStartPos.x) * rEase,
               BOARD_SURFACE_Y + Math.sin(u * Math.PI) * 0.05,
@@ -3297,6 +3318,35 @@ export function initWizardChess() {
         volume: volume === null ? null : Number(volume.toFixed(3))
       });
       if (cameraTelemetry.bumpEvents.length > 300) cameraTelemetry.bumpEvents.shift();
+    }
+
+    /** Exact rest pose for a piece on (r, c): home position, upright, canonical heading. */
+    function standPieceAtHome(piece, r, c) {
+      const home = boardToWorld(r, c);
+      piece.mesh.position.copy(home);
+      piece.mesh.quaternion.identity();
+      piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
+    }
+
+    /** Zeroes every piece's motion state (springs/velocities, pivot transform, external tilt, bump push, heading lag). */
+    function hardResetAllMotion() {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (!p || !p.mesh) continue;
+          const pivot = p.mesh.userData.motionPivot;
+          if (pivot) {
+            pivot.position.set(0, 0, 0);
+            pivot.quaternion.identity();
+          }
+          p.motionExternal = null;
+          if (p.motion) {
+            const fwd = motionTmp.fwd.set(0, 0, 1).applyQuaternion(p.mesh.quaternion);
+            p.motion.reset(p.mesh.position.x, p.mesh.position.z, Math.atan2(fwd.x, fwd.z));
+          }
+        }
+      }
+      renderer.shadowMap.needsUpdate = true;
     }
 
     function applyPieceMotion(piece, dt, enabled) {
@@ -4356,15 +4406,15 @@ export function initWizardChess() {
             for (let c = 0; c < 8; c++) {
               const p = boardState[r][c];
               if (p && p.type === 'king' && p.color === defeatedColor && p.mesh) {
-                p.mesh.rotation.x = 0;
-                p.mesh.rotation.z = 0;
-                p.mesh.position.y = BOARD_SURFACE_Y;
+                // The topple moved the root off its square (rim pivot) and tilted it: restore the exact home pose
+                standPieceAtHome(p, r, c);
                 playPieceClip(p, 'Idle', true, 0.12);
               }
             }
           }
         }
       }
+      hardResetAllMotion();
       gameOver = false;
       gameTimerLastTickMs = performance.now();
       isAnimatingMove = true;
@@ -4813,6 +4863,8 @@ export function initWizardChess() {
         return false;
       }
 
+      cancelKingFallTween();
+      kingFallTween = stepKingFall;
       activeMoveTweens.push(stepKingFall);
       return true;
     }

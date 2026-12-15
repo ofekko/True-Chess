@@ -5,7 +5,9 @@ import {
   createSpringState,
   shortestAngleDelta,
   smootherStep,
+  stepAngleSpring,
   stepSpring,
+  resolveMoveElapsed,
   MOTION_STEP_SECONDS,
 } from './springs.ts';
 import { DEFAULT_MOTION_TUNING, PieceMotion, knightHopProfile, turnLeadSeconds } from './pieceMotion.ts';
@@ -162,4 +164,68 @@ test('knight hop has anticipation, air and landing phases', () => {
   assert.equal(mid.phase, 'air');
   assert.ok(mid.lift > 0.99);
   assert.equal(knightHopProfile(0.95).travel, 1);
+});
+
+test('spring step resets non-finite state or target to rest instead of propagating NaN', () => {
+  const p = DEFAULT_MOTION_TUNING.lean;
+  const h = MOTION_STEP_SECONDS;
+  const a = createSpringState(Number.NaN, 3);
+  stepSpring(a, 0.5, p, h);
+  assert.deepEqual(a, { value: 0.5, velocity: 0 });
+  const b = createSpringState(0.2, Number.POSITIVE_INFINITY);
+  stepSpring(b, 0.5, p, h);
+  assert.deepEqual(b, { value: 0.5, velocity: 0 });
+  const c = createSpringState(0.2, 1);
+  stepSpring(c, Number.NaN, p, h);
+  assert.deepEqual(c, { value: 0, velocity: 0 });
+  const d = createSpringState(0.2, 1);
+  stepSpring(d, 1, { frequency: Number.NaN, damping: 1 }, h);
+  assert.deepEqual(d, { value: 1, velocity: 0 });
+  const e = createSpringState(1.25, 0.4);
+  stepAngleSpring(e, Number.NaN, DEFAULT_MOTION_TUNING.heading, h);
+  assert.ok(Number.isFinite(e.value) && Number.isFinite(e.velocity));
+});
+
+test('PieceMotion recovers from a non-finite input and keeps producing finite output', () => {
+  const m = new PieceMotion();
+  m.reset(0, 0, 0);
+  m.update(1 / 60, { x: Number.NaN, y: 0, z: 0, targetHeading: 0 });
+  let o = m.update(1 / 60, { x: 0, y: 0, z: 0, targetHeading: 0 });
+  for (let i = 0; i < 600; i++) o = m.update(1 / 60, { x: 0, y: 0, z: 0, targetHeading: 0 });
+  for (const v of Object.values(o)) assert.ok(Number.isFinite(v));
+  assert.ok(m.isAtRest(0));
+});
+
+test('reset hard-zeroes every spring, velocity, bump push and the output (revert / new game)', () => {
+  const m = new PieceMotion();
+  m.reset(0, 0, 0);
+  m.applyBump(1, 0, 1);
+  m.applyLanding(0, 1, 1);
+  m.pushX = 0.1;
+  for (let i = 0; i < 20; i++) m.update(1 / 60, { x: i * 0.01, y: 0, z: 0, targetHeading: 1.2, externalTiltX: 0.1 });
+  assert.ok(!m.isAtRest(1.2));
+  m.reset(0.34, -0.17, 0);
+  for (const s of [m.leanX, m.leanZ, m.shiftX, m.shiftZ, m.tiltX, m.tiltZ, m.settleY, m.heading, m.followX, m.followZ]) {
+    assert.equal(s.velocity, 0);
+  }
+  assert.equal(m.pushX, 0);
+  assert.equal(m.pushZ, 0);
+  assert.equal(m.heading.value, 0);
+  assert.equal(m.followX.value, 0.34);
+  assert.equal(m.followZ.value, -0.17);
+  const o = m.update(1 / 60, { x: 0.34, y: 0, z: -0.17, targetHeading: 0 });
+  assert.deepEqual([o.tiltX, o.tiltZ, o.offsetX, o.offsetY, o.offsetZ, o.heading], [0, 0, 0, 0, 0, 0]);
+  assert.ok(m.isAtRest(0));
+});
+
+test('move clock follows the live animations setting: disabling mid-move lands on the destination', () => {
+  const total = 0.9;
+  const lead = 0.2;
+  assert.equal(resolveMoveElapsed(0.1, lead, total, true), 0);
+  assert.ok(Math.abs(resolveMoveElapsed(0.5, lead, total, true) - 0.3) < 1e-12);
+  // toggled off in flight: elapsed jumps to the end, so u = 1 and the move finishes on this very frame
+  assert.equal(resolveMoveElapsed(0.5, lead, total, false), total);
+  assert.equal(Math.min(1, resolveMoveElapsed(0.5, lead, total, false) / total), 1);
+  // toggled back on later never exceeds the clock the move would have had
+  assert.ok(resolveMoveElapsed(2, lead, total, true) >= total);
 });

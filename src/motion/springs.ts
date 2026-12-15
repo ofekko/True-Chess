@@ -36,13 +36,24 @@ function clampAbs(v: number, limit: number | undefined): number {
   return v > limit ? limit : v < -limit ? -limit : v;
 }
 
-/** One fixed step of x'' = w^2 (target - x) - 2 zeta w x', with optional accel/velocity clamps. */
+/** One fixed step of x'' = w^2 (target - x) - 2 zeta w x', with optional accel/velocity clamps.
+ *  Non-finite position, velocity or target (or a step that produces one) resets to rest at the target (0 if it is not finite). */
 export function stepSpring(state: SpringState, target: number, params: SpringParams, h: number): void {
+  if (!Number.isFinite(state.value) || !Number.isFinite(state.velocity) || !Number.isFinite(target)) {
+    resetSpringToRest(state, target);
+    return;
+  }
   const w = 2 * Math.PI * params.frequency;
   let accel = w * w * (target - state.value) - 2 * params.damping * w * state.velocity;
   accel = clampAbs(accel, params.maxAcceleration);
   state.velocity = clampAbs(state.velocity + accel * h, params.maxVelocity);
   state.value += state.velocity * h;
+  if (!Number.isFinite(state.value) || !Number.isFinite(state.velocity)) resetSpringToRest(state, target);
+}
+
+function resetSpringToRest(state: SpringState, target: number): void {
+  state.value = Number.isFinite(target) ? target : 0;
+  state.velocity = 0;
 }
 
 /** Wraps an angle difference into (-PI, PI]. */
@@ -55,6 +66,7 @@ export function shortestAngleDelta(from: number, to: number): number {
 
 /** Angle spring: chases the target along the shortest arc. */
 export function stepAngleSpring(state: SpringState, targetAngle: number, params: SpringParams, h: number): void {
+  if (!Number.isFinite(targetAngle)) targetAngle = state.value;
   stepSpring(state, state.value + shortestAngleDelta(state.value, targetAngle), params, h);
 }
 
@@ -79,6 +91,15 @@ export class FixedStepClock {
   reset(): void {
     this.accumulator = 0;
   }
+}
+
+/**
+ * Time on a move's clock. Follows the live "disable piece animations" setting every frame: when it is
+ * off the clock jumps to the end so an in-flight move lands exactly on its destination and resolves
+ * on the next step (game timing and AI scheduling run through the same finish path).
+ */
+export function resolveMoveElapsed(rawElapsed: number, turnLead: number, totalDuration: number, animationsEnabled: boolean): number {
+  return animationsEnabled ? Math.max(0, rawElapsed - turnLead) : totalDuration;
 }
 
 /** Quintic smootherstep: zero velocity AND zero acceleration at both ends (no jerk spikes at start/stop). */
