@@ -1,0 +1,360 @@
+{
+  "knight": [
+    {
+      "t": 0,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 0.15,
+      "angDeg": 17.5,
+      "off": 0
+    },
+    {
+      "t": 0.3,
+      "angDeg": 7.31,
+      "off": 0
+    },
+    {
+      "t": 0.45,
+      "angDeg": 3.15,
+      "off": 0
+    },
+    {
+      "t": 0.6,
+      "angDeg": 4.19,
+      "off": 0
+    },
+    {
+      "t": 0.75,
+      "angDeg": 5.51,
+      "off": 0.0026
+    },
+    {
+      "t": 0.9
+    },
+    {
+      "t": 1.3
+    },
+    {
+      "t": 2.2
+    }
+  ],
+  "knight_restExact": "all 6 pieces exactly home",
+  "bishopBumps": [
+    {
+      "t": 7.5,
+      "mover": "wbishop",
+      "other": "wpawn",
+      "square": [
+        6,
+        2
+      ],
+      "strength": 0.236,
+      "approachSpeed": 0.49,
+      "overlap": 0.0058,
+      "volume": 0.131
+    },
+    {
+      "t": 7.5,
+      "mover": "wbishop",
+      "other": "wpawn",
+      "square": [
+        7,
+        3
+      ],
+      "strength": 0.236,
+      "approachSpeed": 0.49,
+      "overlap": 0.0058,
+      "volume": null
+    },
+    {
+      "t": 7.783,
+      "mover": "wbishop",
+      "other": "wpawn",
+      "square": [
+        5,
+        3
+      ],
+      "strength": 0.517,
+      "approachSpeed": 1.275,
+      "overlap": 0.0178,
+      "volume": 0.156
+    },
+    {
+      "t": 7.783,
+      "mover": "wbishop",
+      "other": "wpawn",
+      "square": [
+        6,
+        4
+      ],
+      "strength": 0.517,
+      "approachSpeed": 1.275,
+      "overlap": 0.0178,
+      "volume": null
+    },
+    {
+      "t": 7.983,
+      "mover": "wbishop",
+      "other": "bpawn",
+      "square": [
+        4,
+        4
+      ],
+      "strength": 0.501,
+      "approachSpeed": 1.185,
+      "overlap": 0.0168,
+      "volume": 0.155
+    },
+    {
+      "t": 7.983,
+      "mover": "wbishop",
+      "other": "bpawn",
+      "square": [
+        5,
+        5
+      ],
+      "strength": 0.501,
+      "approachSpeed": 1.185,
+      "overlap": 0.0168,
+      "volume": null
+    }
+  ],
+  "bishopNeighbourPivot": [
+    {
+      "t": 0,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 0.25,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 0.45,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 0.65,
+      "angDeg": 1.19,
+      "off": 0.0465
+    },
+    {
+      "t": 0.85,
+      "angDeg": 0.05,
+      "off": 0.0062
+    },
+    {
+      "t": 1.05,
+      "angDeg": 0.03,
+      "off": 0.0005
+    },
+    {
+      "t": 1.3,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 1.8,
+      "angDeg": 3.83,
+      "off": 0
+    }
+  ],
+  "bishop_restExact": [
+    {
+      "r": 6,
+      "c": 4,
+      "type": "pawn",
+      "color": "b",
+      "rootOffset": 0,
+      "pivotOffset": 0,
+      "pivotAngle": 0.36215513293440504
+    }
+  ],
+  "rookTilt": [
+    {
+      "t": 0,
+      "angDeg": 0,
+      "off": 0
+    },
+    {
+      "t": 0.2,
+      "angDeg": 0.52,
+      "off": 0
+    },
+    {
+      "t": 0.45,
+      "angDeg": 1.8,
+      "off": 0
+    },
+    {
+      "t": 0.7,
+      "angDeg": 4.86,
+      "off": 0
+    },
+    {
+      "t": 0.95,
+      "angDeg": 4.87,
+      "off": 0
+    },
+    {
+      "t": 1.15
+    },
+    {
+      "t": 1.35
+    },
+    {
+      "t": 1.6
+    },
+    {
+      "t": 2.4
+    }
+  ],
+  "rook_restExact": "all 3 pieces exactly home",
+  "captureOn": {
+    "timing": {
+      "pieceType": "bishop",
+      "squaresMoved": 2.828,
+      "tApproach": 0.889,
+      "tContact": 1.426,
+      "tImpact": 1.602,
+      "tStrikeDone": 2.082,
+      "returnDuration": 1.375,
+      "totalDuration": 3.457
+    },
+    "state": {
+      "turn": "b",
+      "animating": false
+    }
+  },
+  "overrideDisabledWhenCinematicsOff": true,
+  "captureOff": {
+    "lastCaptureTiming": {
+      "pieceType": "bishop",
+      "squaresMoved": 2.828,
+      "tApproach": 0.889,
+      "tContact": 1.426,
+      "tImpact": 1.602,
+      "tStrikeDone": 2.082,
+      "returnDuration": 1.375,
+      "totalDuration": 3.457
+    },
+    "lastSpaceMoveDuration": 0.64,
+    "stateKeys": [
+      "gameMode",
+      "scriptedGameActive",
+      "scriptDeviated",
+      "scriptMovesCount",
+      "scriptCursor",
+      "moveHistoryCount",
+      "preMoveHighlightActive",
+      "selectedSquare",
+      "validMovesCount",
+      "highlightMeshCount",
+      "uiHidden",
+      "playerColor",
+      "currentTurn",
+      "aiSelfPlay",
+      "aiLevels",
+      "pieceSkin",
+      "pieceSkinPendingRebuild",
+      "marbleSkinLoaded",
+      "pieceVisuals",
+      "aiThinking",
+      "aiEngine",
+      "aiSearchDepth",
+      "stockfishStatus",
+      "moveSfx",
+      "roomCode",
+      "isAnimatingMove",
+      "gameOver",
+      "checkmateState",
+      "capturedByWhite",
+      "capturedByBlack"
+    ]
+  },
+  "captureOffBoard": [
+    {
+      "r": 0,
+      "c": 0,
+      "type": "king",
+      "color": "b",
+      "rootOffset": 0.3392457962036133,
+      "pivotOffset": 0,
+      "pivotAngle": 0.054643226101497355
+    },
+    {
+      "r": 3,
+      "c": 4,
+      "type": "bishop",
+      "color": "w",
+      "rootOffset": 0,
+      "pivotOffset": 0,
+      "pivotAngle": 0.028244840086096103
+    },
+    {
+      "r": 7,
+      "c": 7,
+      "type": "king",
+      "color": "w",
+      "rootOffset": 0,
+      "pivotOffset": 0,
+      "pivotAngle": 0
+    }
+  ],
+  "animsOff": {
+    "pieces": [
+      {
+        "r": 3,
+        "c": 0,
+        "type": "rook",
+        "color": "w",
+        "rootOffset": 0,
+        "pivotOffset": 0,
+        "pivotAngle": 0
+      }
+    ],
+    "maxPivotAngle": 0,
+    "maxPivotOffset": 0
+  },
+  "fpsIndependence": {
+    "30": [
+      2.86,
+      4.69,
+      null
+    ],
+    "60": [
+      2.86,
+      4.69,
+      null
+    ],
+    "144": [
+      2.85,
+      4.68,
+      null
+    ]
+  },
+  "sfx": {
+    "totalClips": 9,
+    "loadedCount": 9,
+    "decodedCount": 9,
+    "playCount": 18,
+    "lastPlayedIndex": 2,
+    "lastPlayedFile": "assets/aistudio/3_be7d5014.opus",
+    "muted": false,
+    "eventClips": {
+      "total": 7,
+      "loaded": 7,
+      "decoded": 7
+    },
+    "eventPlayCount": 25,
+    "lastEvent": "drag",
+    "lastEventRate": 0.9651070318247615
+  },
+  "errors": [
+    "k"
+  ]
+}

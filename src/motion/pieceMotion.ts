@@ -44,9 +44,9 @@ export interface MotionTuning {
 export const DEFAULT_MOTION_TUNING: MotionTuning = {
   follow: { frequency: 4.5, damping: 1 },
   lean: { frequency: 2.4, damping: 0.8 },
-  leanSpeedGain: 0.05,
+  leanSpeedGain: 0.025,
   leanInertiaGain: 0.0065,
-  maxLean: 0.085,
+  maxLean: 0.06,
   heading: { frequency: 1.5, damping: 1, maxVelocity: 3.6, maxAcceleration: 16 },
   bumpShift: { frequency: 3.0, damping: 0.75 },
   bumpTilt: { frequency: 3.6, damping: 0.38 },
