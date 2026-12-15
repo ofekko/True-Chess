@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import {
   createMoveSfxSelector,
+  DRAG_SFX_VOLUME,
+  getMoveStartSfxPlan,
   EVENT_SFX_FILES,
   EVENT_SFX_PITCH_SPREAD,
   MOVE_SFX_FILES,
@@ -105,3 +107,13 @@ test('playNotify is exposed on the player but never triggered by the game engine
   const engine = fs.readFileSync(path.join(process.cwd(), 'src/wizardChessEngine.js'), 'utf-8');
   assert.ok(!engine.includes('playNotify'), 'engine must not trigger the notify sound yet');
 });
+
+test('Move-start sound plan: castling = castle only, knights = no drag, drag volume 0.3', () => {
+  assert.equal(DRAG_SFX_VOLUME, 0.3);
+  assert.deepEqual(getMoveStartSfxPlan('king', true), { move: false, drag: false, castle: true });
+  assert.deepEqual(getMoveStartSfxPlan('knight', false), { move: true, drag: false, castle: false });
+  for (const type of ['pawn', 'bishop', 'rook', 'queen', 'king']) {
+    assert.deepEqual(getMoveStartSfxPlan(type, false), { move: true, drag: true, castle: false }, type);
+  }
+});
+

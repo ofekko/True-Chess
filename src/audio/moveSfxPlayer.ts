@@ -29,6 +29,24 @@ export function randomPlaybackRate(rng: () => number = Math.random, spread: numb
   return 1 + (rng() * 2 - 1) * spread;
 }
 
+/** Volume of the layered piece-travel sound. */
+export const DRAG_SFX_VOLUME = 0.3;
+
+export interface MoveStartSfxPlan {
+  move: boolean;
+  drag: boolean;
+  castle: boolean;
+}
+
+/**
+ * Which sounds fire when a piece starts moving. Castling plays only the castle sound (no 1-9 move
+ * sound, no drag, for king or rook); knight moves get no drag sound; everything else gets move + drag.
+ */
+export function getMoveStartSfxPlan(pieceType: string, isCastling: boolean): MoveStartSfxPlan {
+  if (isCastling) return { move: false, drag: false, castle: true };
+  return { move: true, drag: pieceType !== 'knight', castle: false };
+}
+
 export interface MoveSfxStatus {
   totalClips: number;
   loadedCount: number;

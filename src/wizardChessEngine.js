@@ -15,6 +15,7 @@ import {
 import {
   analyzeBoardMaterialForStalemate,
   evaluateAiStalemateResponse,
+  isRepetitionShuffle,
   shouldAiOfferStalemate,
 } from './chess/aiStalemateNegotiation';
 import {
@@ -23,7 +24,7 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
-import { MoveSfxPlayer } from './audio/moveSfxPlayer';
+import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
   CATHEDRAL_LIGHTING_PALETTE,
@@ -2322,8 +2323,11 @@ export function initWizardChess() {
       const moveHeading = Math.atan2(dx, dz);
       piece.mesh.rotation.y = moveHeading;
       playPieceClip(piece, 'Move', true, 0.10);
-      moveSfxPlayer.playMoveSound({ volume: 0.84 });
-      moveSfxPlayer.playDrag({ volume: 0.45 }); // layered travel sound; every human/AI/remote/scripted move goes through here
+      // Every human/AI/remote/scripted move goes through here: castling = castle sound only, knights = no drag
+      const startSfx = getMoveStartSfxPlan(piece.type, isCastlingMove);
+      if (startSfx.move) moveSfxPlayer.playMoveSound({ volume: 0.84 });
+      if (startSfx.drag) moveSfxPlayer.playDrag({ volume: DRAG_SFX_VOLUME });
+      if (startSfx.castle) moveSfxPlayer.playCastle({ volume: 0.8 });
 
       // Detect Castling (King moves 2 files horizontally: e1->g1/c1 or e8->g8/c8) and animate the Rook simultaneously
       const isCastling = piece.type === 'king' && fromR === toR && Math.abs(toC - fromC) === 2;
@@ -2337,8 +2341,6 @@ export function initWizardChess() {
         const rDz = castleRookEndPos.z - castleRookStartPos.z;
         castleRook.mesh.rotation.y = Math.atan2(rDx, rDz);
         playPieceClip(castleRook, 'Move', true, 0.10);
-        // Castle sound replaces the rook's extra move thunk, layered with the king's move sound
-        setTimeout(() => moveSfxPlayer.playCastle({ volume: 0.8 }), 110);
       }
 
       // Defending enemy statue turns to face the incoming attacker shield-to-shield
@@ -3131,7 +3133,8 @@ export function initWizardChess() {
             evalCp,
             mateIn,
             boardSummary,
-            lastDeclinedHalfmove: aiStalemateState.lastDeclinedHalfmove
+            lastDeclinedHalfmove: aiStalemateState.lastDeclinedHalfmove,
+            isRepetitionShuffle: isRepetitionShuffle(moveHistory.map((h) => h.move))
           });
           if (offerDecision.offer) {
             const offererName = turnAtStart === 'w' ? 'White AI' : 'Black AI';

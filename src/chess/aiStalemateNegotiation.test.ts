@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {
   analyzeBoardMaterialForStalemate,
   shouldAiOfferStalemate,
-  evaluateAiStalemateResponse
+  evaluateAiStalemateResponse,
+  isRepetitionShuffle
 } from './aiStalemateNegotiation.ts';
 
 function emptyBoard() {
@@ -60,44 +61,122 @@ test('AI offers stalemate in AI vs AI when only 2 kings remain and opponent agre
   assert.equal(response.accept, true);
 });
 
-test('Confident AI disagrees with stalemate offer in balanced/active game', () => {
+type Cell = { type: string; color: 'w' | 'b' };
+function summaryOf(pieces: Array<[number, number, string, 'w' | 'b']>) {
   const board = emptyBoard();
   board[7][4] = { type: 'king', color: 'w' };
   board[0][4] = { type: 'king', color: 'b' };
-  board[6][3] = { type: 'queen', color: 'b' };
-  board[7][0] = { type: 'rook', color: 'w' };
-  const summary = analyzeBoardMaterialForStalemate(board);
+  for (const [r, c, type, color] of pieces) board[r][c] = { type, color } as Cell;
+  return analyzeBoardMaterialForStalemate(board);
+}
 
-  const offer = shouldAiOfferStalemate({
+const middlegame = summaryOf([
+  [7, 0, 'rook', 'w'], [7, 7, 'rook', 'w'], [7, 3, 'queen', 'w'], [7, 2, 'bishop', 'w'], [7, 6, 'knight', 'w'],
+  [6, 0, 'pawn', 'w'], [6, 1, 'pawn', 'w'], [6, 5, 'pawn', 'w'], [6, 6, 'pawn', 'w'],
+  [0, 0, 'rook', 'b'], [0, 7, 'rook', 'b'], [0, 3, 'queen', 'b'], [0, 2, 'bishop', 'b'], [0, 6, 'knight', 'b'],
+  [1, 0, 'pawn', 'b'], [1, 1, 'pawn', 'b'], [1, 5, 'pawn', 'b'], [1, 6, 'pawn', 'b']
+]);
+const rookEnding = summaryOf([
+  [7, 0, 'rook', 'w'], [6, 6, 'pawn', 'w'],
+  [0, 0, 'rook', 'b']
+]);
+
+function offerCtx(over: Partial<Parameters<typeof shouldAiOfferStalemate>[0]>) {
+  return {
     aiSelfPlay: true,
-    turnColor: 'w',
-    moveHistoryLength: 28,
-    halfmoveClock: 14,
-    evalCp: -30,
-    boardSummary: summary,
-    lastDeclinedHalfmove: -1
-  });
-  assert.equal(offer.offer, true);
+    turnColor: 'w' as const,
+    moveHistoryLength: 50,
+    halfmoveClock: 0,
+    evalCp: 0,
+    boardSummary: middlegame,
+    lastDeclinedHalfmove: -10,
+    ...over
+  };
+}
 
-  // Black AI evaluates position at +115 cp -> disagrees!
-  const decline = evaluateAiStalemateResponse({
-    responderColor: 'b',
-    evalCp: 115,
-    boardSummary: summary,
-    responderMaterialLead: 4
-  });
-  assert.equal(decline.accept, false);
-  assert.match(decline.reason, /confident/i);
+test('Equal middlegame never produces an offer, even with eval 0 and a long game', () => {
+  assert.equal(shouldAiOfferStalemate(offerCtx({})).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ moveHistoryLength: 120, halfmoveClock: 12 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ evalCp: 10, halfmoveClock: 20 })).offer, false);
+});
 
-  // Cooldown prevents spamming offers right after decline
-  const cooldown = shouldAiOfferStalemate({
-    aiSelfPlay: true,
-    turnColor: 'w',
-    moveHistoryLength: 30,
-    halfmoveClock: 16,
-    evalCp: -25,
-    boardSummary: summary,
-    lastDeclinedHalfmove: 28
-  });
-  assert.equal(cooldown.offer, false);
+test('Clearly better side (eval outside the +-30 cp band) never offers', () => {
+  const noProgress = { halfmoveClock: 40, boardSummary: rookEnding };
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: 80 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: -80 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: 31 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: 0, mateIn: 5 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: 0, aiSelfPlay: false })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...noProgress, evalCp: undefined })).offer, false);
+});
+
+test('Dead-drawn / level low-material endgame at ~0 offers; a clear plus does not', () => {
+  const kn = summaryOf([[5, 4, 'knight', 'w']]);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ boardSummary: kn, evalCp: 0 })).offer, true);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ boardSummary: kn, evalCp: 150 })).offer, false);
+
+  const level = shouldAiOfferStalemate(offerCtx({ boardSummary: rookEnding, evalCp: 20, halfmoveClock: 10 }));
+  assert.equal(level.offer, true);
+  assert.match(level.reason ?? '', /low-material/);
+  // not enough quiet moves yet
+  assert.equal(shouldAiOfferStalemate(offerCtx({ boardSummary: rookEnding, evalCp: 0, halfmoveClock: 4 })).offer, false);
+  // material not level (R+P vs R is +1; add a second pawn -> +2)
+  const up2 = summaryOf([[7, 0, 'rook', 'w'], [6, 6, 'pawn', 'w'], [6, 5, 'pawn', 'w'], [0, 0, 'rook', 'b']]);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ boardSummary: up2, evalCp: 0, halfmoveClock: 12 })).offer, false);
+});
+
+test('Long no-progress run or repetition shuffle at ~0 is allowed; other evals are not', () => {
+  const longRun = shouldAiOfferStalemate(offerCtx({ halfmoveClock: 30, evalCp: -25 }));
+  assert.equal(longRun.offer, true);
+  assert.match(longRun.reason ?? '', /no progress/);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ halfmoveClock: 29, evalCp: 0 })).offer, false);
+
+  const shuffle = shouldAiOfferStalemate(offerCtx({ isRepetitionShuffle: true, halfmoveClock: 8, evalCp: 5 }));
+  assert.equal(shuffle.offer, true);
+  assert.match(shuffle.reason ?? '', /repeating/);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ isRepetitionShuffle: true, evalCp: 60 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ isRepetitionShuffle: true, moveHistoryLength: 12 })).offer, false);
+});
+
+test('A declined offer cools down for 20 plies', () => {
+  const base = { halfmoveClock: 34, evalCp: 0 };
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...base, moveHistoryLength: 50, lastDeclinedHalfmove: 40 })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...base, moveHistoryLength: 60, lastDeclinedHalfmove: 40 })).offer, true);
+});
+
+test('isRepetitionShuffle detects a quiet back-and-forth loop only', () => {
+  const mv = (fromR: number, fromC: number, toR: number, toC: number, extra = {}) => ({ fromR, fromC, toR, toC, ...extra });
+  const loop = [
+    mv(7, 0, 7, 1), mv(0, 0, 0, 1), mv(7, 1, 7, 0), mv(0, 1, 0, 0),
+    mv(7, 0, 7, 1), mv(0, 0, 0, 1), mv(7, 1, 7, 0), mv(0, 1, 0, 0)
+  ];
+  assert.equal(isRepetitionShuffle(loop), true);
+  assert.equal(isRepetitionShuffle(loop.slice(2)), false, 'fewer than 8 plies');
+  assert.equal(isRepetitionShuffle([...loop.slice(0, 7), mv(0, 1, 0, 2)]), false);
+  assert.equal(isRepetitionShuffle(loop.map((m, i) => (i === 3 ? { ...m, capture: true } : m))), false);
+  assert.equal(isRepetitionShuffle(loop.map((m, i) => (i === 5 ? { ...m, pieceType: 'pawn' } : m))), false);
+});
+
+test('Receiver judges from its own side: refuses when better / mating / up material / unsure', () => {
+  const decide = (over: Partial<Parameters<typeof evaluateAiStalemateResponse>[0]>) =>
+    evaluateAiStalemateResponse({
+      responderColor: 'b',
+      evalCp: 0,
+      boardSummary: rookEnding,
+      responderMaterialLead: 0,
+      ...over
+    });
+  assert.equal(decide({ evalCp: 0 }).accept, true);
+  assert.equal(decide({ evalCp: 30 }).accept, true);
+  assert.equal(decide({ evalCp: -120 }).accept, true, 'worse side happily takes the draw');
+  const better = decide({ evalCp: 45 });
+  assert.equal(better.accept, false);
+  assert.match(better.reason, /confident/i);
+  assert.equal(decide({ evalCp: 31 }).accept, false);
+  assert.equal(decide({ evalCp: 0, mateIn: 4 }).accept, false);
+  assert.equal(decide({ evalCp: 0, responderMaterialLead: 3 }).accept, false);
+  assert.equal(decide({ evalCp: undefined }).accept, false);
+  // dead draws are always accepted
+  assert.equal(decide({ evalCp: 200, boardSummary: summaryOf([[5, 4, 'knight', 'w']]) }).accept, true);
+  assert.equal(decide({ evalCp: 100, boardSummary: middlegame, responderMaterialLead: 0 }).accept, false);
 });
