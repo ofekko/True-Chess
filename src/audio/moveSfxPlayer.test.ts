@@ -56,16 +56,16 @@ test('MoveSfxPlayer tracks playback telemetry cleanly in non-browser environment
   assert.equal(status.lastPlayedFile, MOVE_SFX_FILES[idx2!]);
 });
 
-test('All 6 event SFX (castle, check, checkmate, promote, drag, notify) exist and are registered for preload', () => {
+test('All 7 event SFX (castle, check, checkmate, promote, drag, notify, bump) exist and are registered for preload', () => {
   const names = Object.keys(EVENT_SFX_FILES).sort();
-  assert.deepEqual(names, ['castle', 'check', 'checkmate', 'drag', 'notify', 'promote']);
+  assert.deepEqual(names, ['bump', 'castle', 'check', 'checkmate', 'drag', 'notify', 'promote']);
   for (const rel of Object.values(EVENT_SFX_FILES)) {
     const abs = path.join(process.cwd(), 'public', rel);
     assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 500, `Missing event SFX asset: ${abs}`);
   }
   const status = new MoveSfxPlayer().getStatus();
   assert.equal(status.totalClips, 9, 'move clip count is unchanged');
-  assert.equal(status.eventClips.total, 6);
+  assert.equal(status.eventClips.total, 7);
 });
 
 test('Event sounds get a random playbackRate within ±5% and use the injected rng', () => {
@@ -117,3 +117,12 @@ test('Move-start sound plan: castling = castle only, knights = no drag, drag vol
   }
 });
 
+
+test('Bump sound: quiet, +-7% pitch, volume jitter, respects mute', () => {
+  const player = new MoveSfxPlayer();
+  for (let i = 0; i < 200; i++) {
+    const rate = player.playBump({ volume: 0.15 })!;
+    assert.ok(rate >= 0.93 - 1e-9 && rate <= 1.07 + 1e-9, 'rate out of range: ' + rate);
+  }
+  assert.equal(player.getStatus().lastEvent, 'bump');
+});

@@ -6,6 +6,7 @@ import {
   resolveAiLevel,
   SETTINGS_KEYS,
   normalizePieceSkin,
+  resolveCapturePresentation,
   type KeyValueStorage,
 } from './gameSettings.ts';
 import { normalizeDifficultyId } from '../chess/stockfishProtocol.ts';
@@ -93,7 +94,7 @@ test('cinematic override toggle persists and notifies subscribers', () => {
 test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
   for (const storage of [null, throwingStorage]) {
     const store = createGameSettingsStore(storage);
-    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble' });
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble', disablePieceAnimations: false, disableCinematicCaptures: false });
     store.setCinematicOverrideFreeCam(false);
     store.setAiLevel('w', 'master');
     assert.equal(store.get().cinematicOverrideFreeCam, false);
@@ -121,4 +122,26 @@ test('piece skin: defaults to marble, persists, and normalises bad values', () =
   assert.equal(storage.data[SETTINGS_KEYS.pieceSkin], 'marble');
   assert.equal(notified, 2);
   assert.doesNotThrow(() => createGameSettingsStore(throwingStorage).setPieceSkin('animated'));
+});
+
+test('motion and cinematic toggles default OFF, persist, and gate the duel/override', () => {
+  const mem = new Map<string, string>();
+  const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  const store = createGameSettingsStore(storage);
+  assert.equal(store.get().disablePieceAnimations, false);
+  assert.equal(store.get().disableCinematicCaptures, false);
+  assert.deepEqual(resolveCapturePresentation(store.get()), { duel: true, overrideFreeCam: true });
+
+  store.setDisableCinematicCaptures(true);
+  assert.equal(mem.get(SETTINGS_KEYS.disableCinematicCaptures), 'true');
+  assert.deepEqual(resolveCapturePresentation(store.get()), { duel: false, overrideFreeCam: false });
+  store.setDisableCinematicCaptures(false);
+  store.setDisablePieceAnimations(true);
+  assert.deepEqual(resolveCapturePresentation(store.get()), { duel: false, overrideFreeCam: false });
+
+  const reloaded = loadGameSettings(storage);
+  assert.equal(reloaded.disablePieceAnimations, true);
+  assert.equal(reloaded.disableCinematicCaptures, false);
+  mem.set(SETTINGS_KEYS.disablePieceAnimations, 'garbage');
+  assert.equal(loadGameSettings(storage).disablePieceAnimations, false);
 });

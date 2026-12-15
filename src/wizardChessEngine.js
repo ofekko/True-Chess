@@ -24,7 +24,10 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
-import { gameSettings, normalizePieceSkin, resolveAiLevel } from './settings/gameSettings';
+import { gameSettings, normalizePieceSkin, resolveAiLevel, resolveCapturePresentation } from './settings/gameSettings';
+import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
+import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
+import { BumpSoundGate, detectBumps } from './motion/bumps';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
@@ -1687,7 +1690,15 @@ export function initWizardChess() {
           color === 'w' ? whitePieceMat : blackPieceMat
         );
       }
-      return { root, mixer, actions };
+      // Motion pivot: the returned root stays exactly at the logical square and heading (all game code
+      // reads/writes it as before); src/motion drives only the inner pivot (lean, heading lag, bump give).
+      const pieceRoot = new THREE.Group();
+      const motionPivot = new THREE.Group();
+      motionPivot.name = 'motionPivot';
+      motionPivot.add(root);
+      pieceRoot.add(motionPivot);
+      pieceRoot.userData.motionPivot = motionPivot;
+      return { root: pieceRoot, mixer, actions };
     }
 
     function instantiatePiece(type, color, r, c) {
@@ -1710,7 +1721,9 @@ export function initWizardChess() {
         mixer,
         actions,
         currentAction: null,
-        hasMoved: false
+        hasMoved: false,
+        motion: new PieceMotion(),
+        motionExternal: null
       };
 
       root.traverse((child) => {
@@ -1839,6 +1852,7 @@ export function initWizardChess() {
     let scriptCursor = 0;
     let moveHistory = [];
     let preMoveHighlightTask = null;
+    let kingFallTween = null;
     let checkmateState = {
       active: false,
       bannerVisible: false,
@@ -1923,6 +1937,7 @@ export function initWizardChess() {
     setInterval(advanceGameTimer, 250);
 
     function clearCheckmateSequence() {
+      cancelKingFallTween();
       checkmateState.active = false;
       checkmateState.bannerVisible = false;
       checkmateState.defeatedColor = null;
@@ -1933,6 +1948,13 @@ export function initWizardChess() {
       if (overlay) {
         overlay.classList.remove('visible');
       }
+    }
+
+    function cancelKingFallTween() {
+      if (!kingFallTween) return;
+      const i = activeMoveTweens.indexOf(kingFallTween);
+      if (i >= 0) activeMoveTweens.splice(i, 1);
+      kingFallTween = null;
     }
 
     function captureBoardSnapshot() {
@@ -2356,6 +2378,9 @@ export function initWizardChess() {
       queen: 0.55,
       king: 0.59
     };
+    const PIECE_FOOTPRINT_RADIUS = 0.145; // ~0.29m pedestal diameter, used for bump contacts
+    const KNIGHT_HOP_HEIGHT = 0.085;
+    const CAPTURE_CONTACT_DIST = 0.27; // non-cinematic capture: defender shatters when footprints meet
     const MIN_PIECE_SEP = 0.318; // Stone pedestal diameter is ~0.29m; 0.318m enforces a solid concrete gap
     const MELEE_STANDOFF = 0.36; // Optimal melee standoff (1.06 squares) so sword blades visibly bridge the gap and cleave into defender before burst
 
@@ -2479,6 +2504,15 @@ export function initWizardChess() {
       const dirX = dx / dist;
       const dirZ = dz / dist;
       const moveHeading = Math.atan2(dx, dz);
+      // Visual-only motion settings (never affect game state): turn-in-place lead, duel vs direct capture
+      const motionSettings = gameSettings.get();
+      const animsEnabled = !motionSettings.disablePieceAnimations;
+      // Re-read every frame in stepMove: the motion layer follows the setting live, so the move must too
+      let animsNow = animsEnabled;
+      const capturePresentation = resolveCapturePresentation(motionSettings);
+      const duelCapture = isCapture && capturePresentation.duel;
+      const visualHeadingBefore = piece.motion ? piece.motion.heading.value : moveHeading;
+      const turnLead = animsEnabled ? turnLeadSeconds(shortestAngleDelta(visualHeadingBefore, moveHeading)) : 0;
       piece.mesh.rotation.y = moveHeading;
       playPieceClip(piece, 'Move', true, 0.10);
       // Every human/AI/remote/scripted move goes through here: castling = castle sound only, knights = no drag
@@ -2507,7 +2541,7 @@ export function initWizardChess() {
       }
 
       // Full Concrete Standoff Distance for Melee Strike (0.36m for multi-square captures, scaled to 0.76*dist for 1-square captures so attacker always steps forward)
-      const stopOffset = isCapture ? Math.min(MELEE_STANDOFF, dist * 0.76) : 0;
+      const stopOffset = duelCapture ? Math.min(MELEE_STANDOFF, dist * 0.76) : 0;
       const strikePos = new THREE.Vector3(
         endPos.x - dirX * stopOffset,
         BOARD_SURFACE_Y,
@@ -2530,8 +2564,8 @@ export function initWizardChess() {
       }
 
       // Pre-analyze Knight path vs bystanders so Knights cleanly skirt single blockers or vault high over walls
-      const segDx = (isCapture ? strikePos.x : endPos.x) - startPos.x;
-      const segDz = (isCapture ? strikePos.z : endPos.z) - startPos.z;
+      const segDx = (duelCapture ? strikePos.x : endPos.x) - startPos.x;
+      const segDz = (duelCapture ? strikePos.z : endPos.z) - startPos.z;
       const segLen = Math.hypot(segDx, segDz) || 0.001;
       const segUx = segDx / segLen;
       const segUz = segDz / segLen;
@@ -2573,6 +2607,71 @@ export function initWizardChess() {
         }
       }
 
+      // Bumps: swept footprint contacts between the mover and resting pieces (src/motion/bumps.ts).
+      // Bystander roots never leave their square; the reaction lives on their motion pivot springs.
+      const bumpBodies = bystanders
+        .filter((b) => b.piece !== castleRook)
+        .map((b) => ({
+          id: b.piece.r + ',' + b.piece.c,
+          x: b.homePos.x,
+          z: b.homePos.z,
+          radius: PIECE_FOOTPRINT_RADIUS,
+          height: b.height,
+          piece: b.piece
+        }));
+      const moverKey = piece.color + piece.type + fromR + ',' + fromC;
+      let bumpContactIds = new Set();
+      let lastStepDt = 1 / 60;
+      function clearBumpPush() {
+        for (const b of bumpBodies) {
+          if (b.piece.motion) {
+            b.piece.motion.pushX = 0;
+            b.piece.motion.pushZ = 0;
+          }
+        }
+      }
+      function processMoverBumps(prevX, prevZ, baseHeight) {
+        if (!animsNow || bumpBodies.length === 0) return;
+        const sdt = Math.max(1e-3, lastStepDt);
+        const x = piece.mesh.position.x;
+        const z = piece.mesh.position.z;
+        clearBumpPush();
+        const contacts = detectBumps(
+          { id: 'mover', prevX, prevZ, x, z, baseHeight, radius: PIECE_FOOTPRINT_RADIUS, vx: (x - prevX) / sdt, vz: (z - prevZ) / sdt },
+          bumpBodies
+        );
+        const next = new Set();
+        for (const ct of contacts) {
+          const body = bumpBodies.find((bb) => bb.id === ct.otherId);
+          const m = body && body.piece.motion;
+          if (!m) continue;
+          next.add(ct.otherId);
+          m.pushX = ct.nx * ct.yieldDistance;
+          m.pushZ = ct.nz * ct.yieldDistance;
+          if (!bumpContactIds.has(ct.otherId)) {
+            // Impact frame: impulse + (gated) sound
+            m.applyBump(ct.nx, ct.nz, ct.strength);
+            onPieceBump(moverKey, piece, body.piece, ct);
+          }
+        }
+        bumpContactIds = next;
+      }
+
+      // Knight hop: weight back during anticipation, landing absorbed by the settle springs
+      let knightLandingApplied = false;
+      function updateKnightHopMotion(hop, u) {
+        if (hop.phase === 'anticipation') {
+          const k = Math.sin(Math.min(1, u / KNIGHT_HOP.anticipationEnd) * Math.PI);
+          piece.motionExternal = { leanBiasX: -dirX * 0.07 * k, leanBiasZ: -dirZ * 0.07 * k };
+        } else {
+          piece.motionExternal = null;
+        }
+        if (hop.phase === 'landing' && !knightLandingApplied) {
+          knightLandingApplied = true;
+          if (piece.motion) piece.motion.applyLanding(dirX, dirZ, 1);
+        }
+      }
+
       // Concrete 3D Trajectory Solver: enforces zero mesh intersection against all friendly & enemy bystanders
       const isDiagonalSlide =
         Math.abs(toR - fromR) === Math.abs(toC - fromC) &&
@@ -2580,24 +2679,29 @@ export function initWizardChess() {
         piece.type !== 'knight';
 
       function applyConcreteTrajectory(u, fromVec, toVec) {
-        const ease = isCapture ? (0.28 * u + 0.72 * easeInOutCubic(u)) : easeInOutCubic(u);
+        const prevMoverX = piece.mesh.position.x;
+        const prevMoverZ = piece.mesh.position.z;
+        // Knights hop (anticipation, airtime, landing); everything else uses quintic smootherstep
+        // (zero velocity and acceleration at both ends) so starts and stops never jerk
+        const hop = piece.type === 'knight' && animsNow ? knightHopProfile(u) : null;
+        const ease = hop ? hop.travel : duelCapture ? (0.28 * u + 0.72 * smootherStep(u)) : smootherStep(u);
         let bx = fromVec.x + (toVec.x - fromVec.x) * ease;
         let bz = fromVec.z + (toVec.z - fromVec.z) * ease;
         let by = BOARD_SURFACE_Y;
 
-        const archSin = Math.sin(u * Math.PI);
+        const archSin = hop ? hop.lift : Math.sin(u * Math.PI);
 
         if (piece.type === 'knight') {
           if (knightLateralSign !== 0) {
             // Curve horizontally through the open L-corridor
             bx += segPerpX * knightLateralSign * 0.165 * archSin;
             bz += segPerpZ * knightLateralSign * 0.165 * archSin;
-            by = BOARD_SURFACE_Y + archSin * 0.06;
+            by = BOARD_SURFACE_Y + archSin * KNIGHT_HOP_HEIGHT;
           } else if (knightVaultPeak > 0) {
             // Broad, high stone-steed vault that clears the full height of blocking pieces
             by = BOARD_SURFACE_Y + Math.pow(archSin, 0.65) * knightVaultPeak;
           } else {
-            by = BOARD_SURFACE_Y + archSin * 0.06;
+            by = BOARD_SURFACE_Y + archSin * KNIGHT_HOP_HEIGHT;
           }
         }
 
@@ -2616,18 +2720,8 @@ export function initWizardChess() {
             continue;
           }
 
-          // When squeezing diagonally between adjacent pieces, bystanders subtly yield outward within their square
-          if (dHome < 0.36 && dHome > 0.001 && knightVaultPeak === 0) {
-            const yieldProx = Math.max(0, (0.36 - dHome) / 0.36) * archSin;
-            const yieldDist = Math.min(0.068, yieldProx * 0.082);
-            b.piece.mesh.position.set(
-              hx - (dHomeX / dHome) * yieldDist,
-              BOARD_SURFACE_Y,
-              hz - (dHomeZ / dHome) * yieldDist
-            );
-          } else {
-            b.piece.mesh.position.copy(b.homePos);
-          }
+          // Bystander roots stay home; their visible give comes from the bump springs (processMoverBumps)
+          b.piece.mesh.position.copy(b.homePos);
 
           // Hard concrete cylinder separation against bystander's instantaneous position
           const curBx = b.piece.mesh.position.x;
@@ -2652,11 +2746,13 @@ export function initWizardChess() {
         }
 
         piece.mesh.position.set(bx, by, bz);
+        if (hop) updateKnightHopMotion(hop, u);
+        processMoverBumps(prevMoverX, prevMoverZ, by - BOARD_SURFACE_Y);
       }
 
       // With the override setting on, settle any OrbitControls damping first so the pose saved here
       // (and restored after the duel) is exactly where the user's camera rests
-      const overrideFreeCam = isCapture && gameSettings.get().cinematicOverrideFreeCam;
+      const overrideFreeCam = duelCapture && capturePresentation.overrideFreeCam;
       if (overrideFreeCam) flushOrbitControlsDamping();
 
       // Save Player Camera State for Smooth Eased Entry & Return
@@ -2746,7 +2842,7 @@ export function initWizardChess() {
         );
       }
 
-      if (isCapture) {
+      if (duelCapture) {
         const takeDuelCam = shouldDuelTakeCameraControl({
           isCapture: true,
           hasActiveTransition: Boolean(activeCamTransition),
@@ -2787,18 +2883,18 @@ export function initWizardChess() {
       const SWING_START_CLIP_TIME = atkProfile.swingStartClip;
       const CONTACT_CLIP_TIME = atkProfile.contactClip; // Weapon physically strikes defender, triggering flash & flinch
       const BLOW_CLIP_TIME = atkProfile.blowClip;       // After visible weapon impact, defender explodes into stone shards
-      const tApproach = isCapture
+      const tApproach = duelCapture
         ? Number((0.66 + Math.max(0, squaresMoved - 1) * 0.125).toFixed(3))
         : stdMoveDuration;
-      const tContact = isCapture ? (tApproach + CONTACT_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
-      const tImpact = isCapture ? (tApproach + BLOW_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
-      const tStrikeDone = isCapture ? (tImpact + 0.48) : stdMoveDuration;
+      const tContact = duelCapture ? (tApproach + CONTACT_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
+      const tImpact = duelCapture ? (tApproach + BLOW_CLIP_TIME / atkProfile.timeScale) : stdMoveDuration;
+      const tStrikeDone = duelCapture ? (tImpact + 0.48) : stdMoveDuration;
       // Slower, distance-aware post-attack camera return (~1.30s - 1.60s instead of 0.64s)
       const camReturnDist = savedCamPos.distanceTo(duelCamClose);
-      const returnDuration = isCapture ? Number((1.18 + Math.min(0.42, camReturnDist * 0.10)).toFixed(3)) : 0;
-      const totalDuration = isCapture ? (tStrikeDone + returnDuration) : stdMoveDuration;
+      const returnDuration = duelCapture ? Number((1.18 + Math.min(0.42, camReturnDist * 0.10)).toFixed(3)) : 0;
+      const totalDuration = duelCapture ? (tStrikeDone + returnDuration) : stdMoveDuration;
 
-      if (!isCapture) {
+      if (!duelCapture) {
         cameraTelemetry.lastSpaceMoveDuration = stdMoveDuration;
         cameraTelemetry.lastSquaresMoved = Number(squaresMoved.toFixed(3));
       } else {
@@ -2815,10 +2911,9 @@ export function initWizardChess() {
       }
 
       let elapsed = 0;
+      let rawElapsed = 0;
       let attackAnimStarted = false;
       let strikeLeanBaseQuat = null;
-      const strikeLeanAxis = new THREE.Vector3();
-      const strikeLeanQuat = new THREE.Quaternion();
       let defenderFlinchTriggered = false;
       let shatterTriggered = false;
       let impactActualTime = tImpact;
@@ -2830,10 +2925,9 @@ export function initWizardChess() {
       let promotionSfxPlayed = false;
 
       function finishMove() {
-        if (strikeLeanBaseQuat) {
-          piece.mesh.quaternion.copy(strikeLeanBaseQuat);
-          strikeLeanBaseQuat = null;
-        }
+        strikeLeanBaseQuat = null;
+        piece.motionExternal = null;
+        clearBumpPush();
         resetBystandersToHome();
         boardState[fromR][fromC] = null;
         boardState[toR][toC] = piece;
@@ -2927,14 +3021,38 @@ export function initWizardChess() {
         prevGameOver: gameOver
       };
 
+      // Animations switched off while a cinematic duel is in flight: play the rest of the duel through in
+      // this frame (same code path, so contact, shatter and the camera restore all still run), then finish.
       function stepMove(dt) {
-        elapsed += dt;
+        animsNow = !gameSettings.get().disablePieceAnimations;
+        if (animsNow || !duelCapture) return stepMoveFrame(dt);
+        let done = false;
+        for (let i = 0; i < 400 && !done; i++) done = stepMoveFrame(0.05);
+        return done;
+      }
 
-        if (!isCapture) {
+      function stepMoveFrame(dt) {
+        rawElapsed += dt;
+        lastStepDt = dt;
+        // Turn toward the target first (turnLead), then travel. With animations off the move resolves
+        // on its next frame, live; game state still changes only in finishMove().
+        elapsed = resolveMoveElapsed(rawElapsed, turnLead, totalDuration, animsNow || duelCapture);
+
+        if (!duelCapture) {
           const u = Math.min(1, elapsed / totalDuration);
           applyConcreteTrajectory(u, startPos, endPos);
+          // Non-cinematic capture: the defender shatters on footprint contact (or on arrival)
+          if (isCapture && !shatterTriggered && captured && captured.mesh) {
+            const toEnd = Math.hypot(piece.mesh.position.x - endPos.x, piece.mesh.position.z - endPos.z);
+            if (u >= 1 || toEnd < CAPTURE_CONTACT_DIST) {
+              shatterTriggered = true;
+              const shatterOrigin = captured.mesh.position.clone();
+              scene.remove(captured.mesh);
+              spawnStoneShatter(shatterOrigin, captured.color);
+            }
+          }
           if (isCastling && castleRook && castleRook.mesh) {
-            const rEase = easeInOutCubic(u);
+            const rEase = animsNow ? smootherStep(u) : 1;
             castleRook.mesh.position.set(
               castleRookStartPos.x + (castleRookEndPos.x - castleRookStartPos.x) * rEase,
               BOARD_SURFACE_Y + Math.sin(u * Math.PI) * 0.05,
@@ -2989,7 +3107,7 @@ export function initWizardChess() {
                 playPieceClip(piece, 'Attack', false, 0.08);
               } else {
                 // Static skins have no rig: substitute a whole-piece lean toward the target (pivoting on the base)
-                strikeLeanBaseQuat = piece.mesh.quaternion.clone();
+                strikeLeanBaseQuat = true;
               }
             }
             if (strikeLeanBaseQuat) {
@@ -3003,27 +3121,8 @@ export function initWizardChess() {
               } else {
                 lean = 0.24 * (1 - easeInOutCubic(Math.min(1, (tAtk - BLOW_CLIP_TIME) / 0.3)));
               }
-              const dirLen = Math.hypot(dirX, dirZ) || 1;
-              strikeLeanAxis.set(dirZ / dirLen, 0, -dirX / dirLen);
-              strikeLeanQuat.setFromAxisAngle(strikeLeanAxis, lean);
-              piece.mesh.quaternion.copy(strikeLeanQuat).multiply(strikeLeanBaseQuat);
-            }
-
-            // Keep any bystanders immediately adjacent to strikePos yielded slightly outward during the weapon swing
-            for (const b of bystanders) {
-              const dxB = strikePos.x - b.homePos.x;
-              const dzB = strikePos.z - b.homePos.z;
-              const dB = Math.hypot(dxB, dzB);
-              if (dB < 0.42 && dB > 0.001) {
-                const yieldDist = ((0.42 - dB) / 0.42) * 0.068;
-                b.piece.mesh.position.set(
-                  b.homePos.x - (dxB / dB) * yieldDist,
-                  BOARD_SURFACE_Y,
-                  b.homePos.z - (dzB / dB) * yieldDist
-                );
-              } else {
-                b.piece.mesh.position.copy(b.homePos);
-              }
+              // Applied on the motion pivot so the root heading/game pose is never disturbed
+              piece.motionExternal = { tiltX: dirX * lean, tiltZ: dirZ * lean };
             }
 
             const atkClipTime = (elapsed - tApproach) * atkProfile.timeScale;
@@ -3119,7 +3218,7 @@ export function initWizardChess() {
           // Phase 3: Complete Advance onto Captured Square & Smooth Unhurried Camera Ease-Back
           phaseName = 'return';
           if (strikeLeanBaseQuat) {
-            piece.mesh.quaternion.copy(strikeLeanBaseQuat);
+            piece.motionExternal = null;
             strikeLeanBaseQuat = null;
           }
           const uReturn = Math.min(1, (elapsed - tStrikeDone) / Math.max(0.1, totalDuration - tStrikeDone));
@@ -3186,6 +3285,132 @@ export function initWizardChess() {
     }
 
     const activeMoveTweens = [];
+
+    // =========================================================================
+    // Motion layer (src/motion): per-piece lean, heading easing, bump reactions on the motion pivot
+    // =========================================================================
+    const motionYAxis = new THREE.Vector3(0, 1, 0);
+    const motionTmp = {
+      qTarget: new THREE.Quaternion(),
+      qTilt: new THREE.Quaternion(),
+      qHead: new THREE.Quaternion(),
+      axis: new THREE.Vector3(),
+      off: new THREE.Vector3(),
+      up: new THREE.Vector3(),
+      fwd: new THREE.Vector3()
+    };
+    let motionLayerActive = false;
+    const bumpSoundGate = new BumpSoundGate();
+
+    function onPieceBump(moverKey, mover, other, contact) {
+      const pairKey = moverKey + '|' + other.r + ',' + other.c;
+      const volume = bumpSoundGate.tryPlay(pairKey, contact.strength, elapsedTotal);
+      if (volume !== null) moveSfxPlayer.playBump({ volume });
+      if (!cameraTelemetry.bumpEvents) cameraTelemetry.bumpEvents = [];
+      cameraTelemetry.bumpEvents.push({
+        t: Number(elapsedTotal.toFixed(3)),
+        mover: mover.color + mover.type,
+        other: other.color + other.type,
+        square: [other.r, other.c],
+        strength: Number(contact.strength.toFixed(3)),
+        approachSpeed: Number(contact.approachSpeed.toFixed(3)),
+        overlap: Number(contact.overlap.toFixed(4)),
+        volume: volume === null ? null : Number(volume.toFixed(3))
+      });
+      if (cameraTelemetry.bumpEvents.length > 300) cameraTelemetry.bumpEvents.shift();
+    }
+
+    /** Exact rest pose for a piece on (r, c): home position, upright, canonical heading. */
+    function standPieceAtHome(piece, r, c) {
+      const home = boardToWorld(r, c);
+      piece.mesh.position.copy(home);
+      piece.mesh.quaternion.identity();
+      piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
+    }
+
+    /** Zeroes every piece's motion state (springs/velocities, pivot transform, external tilt, bump push, heading lag). */
+    function hardResetAllMotion() {
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (!p || !p.mesh) continue;
+          const pivot = p.mesh.userData.motionPivot;
+          if (pivot) {
+            pivot.position.set(0, 0, 0);
+            pivot.quaternion.identity();
+          }
+          p.motionExternal = null;
+          if (p.motion) {
+            const fwd = motionTmp.fwd.set(0, 0, 1).applyQuaternion(p.mesh.quaternion);
+            p.motion.reset(p.mesh.position.x, p.mesh.position.z, Math.atan2(fwd.x, fwd.z));
+          }
+        }
+      }
+      renderer.shadowMap.needsUpdate = true;
+    }
+
+    function applyPieceMotion(piece, dt, enabled) {
+      const root = piece.mesh;
+      const pivot = root && root.userData.motionPivot;
+      if (!pivot) return false;
+      if (!piece.motion) piece.motion = new PieceMotion();
+      const m = piece.motion;
+      const T = motionTmp;
+      T.up.set(0, 1, 0).applyQuaternion(root.quaternion);
+      T.fwd.set(0, 0, 1).applyQuaternion(root.quaternion);
+      const heading = Math.atan2(T.fwd.x, T.fwd.z);
+      // Disabled, or a root that is not upright (toppled checkmate king): show the logical pose exactly
+      if (!enabled || T.up.y < 0.9999 || !root.parent) {
+        m.reset(root.position.x, root.position.z, heading);
+        pivot.position.set(0, 0, 0);
+        pivot.quaternion.identity();
+        return false;
+      }
+      const ext = piece.motionExternal;
+      const o = m.update(dt, {
+        x: root.position.x,
+        y: root.position.y,
+        z: root.position.z,
+        targetHeading: heading,
+        externalTiltX: ext ? ext.tiltX : undefined,
+        externalTiltZ: ext ? ext.tiltZ : undefined,
+        leanBiasX: ext ? ext.leanBiasX : undefined,
+        leanBiasZ: ext ? ext.leanBiasZ : undefined
+      });
+      if (!ext && m.isAtRest(heading)) {
+        pivot.position.set(0, 0, 0);
+        pivot.quaternion.identity();
+        return false;
+      }
+      T.qTarget.setFromAxisAngle(motionYAxis, heading).invert();
+      const tiltMag = Math.hypot(o.tiltX, o.tiltZ);
+      if (tiltMag > 1e-7) {
+        T.axis.set(o.tiltZ / tiltMag, 0, -o.tiltX / tiltMag);
+        T.qTilt.setFromAxisAngle(T.axis, tiltMag);
+      } else {
+        T.qTilt.identity();
+      }
+      T.qHead.setFromAxisAngle(motionYAxis, o.heading);
+      pivot.quaternion.copy(T.qTarget).multiply(T.qTilt).multiply(T.qHead);
+      T.off.set(o.offsetX, o.offsetY, o.offsetZ).applyQuaternion(T.qTarget).divideScalar(root.scale.x || 1);
+      pivot.position.copy(T.off);
+      return true;
+    }
+
+    function updatePieceMotionLayer(dt) {
+      const enabled = !gameSettings.get().disablePieceAnimations;
+      let active = false;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (p && p.mesh && applyPieceMotion(p, dt, enabled)) active = true;
+        }
+      }
+      if (active || motionLayerActive) renderer.shadowMap.needsUpdate = true;
+      motionLayerActive = active;
+    }
+
+
 
     // =========================================================================
     // Single-Player Tactical AI (Auto-Plays Opponent Turn + Manual AI Button)
@@ -4181,15 +4406,15 @@ export function initWizardChess() {
             for (let c = 0; c < 8; c++) {
               const p = boardState[r][c];
               if (p && p.type === 'king' && p.color === defeatedColor && p.mesh) {
-                p.mesh.rotation.x = 0;
-                p.mesh.rotation.z = 0;
-                p.mesh.position.y = BOARD_SURFACE_Y;
+                // The topple moved the root off its square (rim pivot) and tilted it: restore the exact home pose
+                standPieceAtHome(p, r, c);
                 playPieceClip(p, 'Idle', true, 0.12);
               }
             }
           }
         }
       }
+      hardResetAllMotion();
       gameOver = false;
       gameTimerLastTickMs = performance.now();
       isAnimatingMove = true;
@@ -4638,6 +4863,8 @@ export function initWizardChess() {
         return false;
       }
 
+      cancelKingFallTween();
+      kingFallTween = stepKingFall;
       activeMoveTweens.push(stepKingFall);
       return true;
     }
@@ -5835,6 +6062,7 @@ export function initWizardChess() {
         const done = activeMoveTweens[i](dt);
         if (done) activeMoveTweens.splice(i, 1);
       }
+      updatePieceMotionLayer(dt);
 
       // Feature 4: Video-game style WASD + E/Q camera translation AND Arrow-key camera rotation
       // with Shift sprint, smooth exponential velocity damping, and OrbitControls conflict-free sync
@@ -6073,6 +6301,26 @@ export function initWizardChess() {
     let manualStepMode = false;
     window.wizardChess.setManualStepMode = (v) => {
       manualStepMode = Boolean(v);
+    };
+
+    // Test/evidence hook: root offset from home square and pivot (visual) displacement per piece
+    window.wizardChess.getMotionState = () => {
+      const out = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (!p || !p.mesh) continue;
+          const pivot = p.mesh.userData.motionPivot;
+          const home = boardToWorld(r, c);
+          out.push({
+            r, c, type: p.type, color: p.color,
+            rootOffset: Math.hypot(p.mesh.position.x - home.x, p.mesh.position.z - home.z),
+            pivotOffset: pivot ? pivot.position.length() : 0,
+            pivotAngle: pivot ? 2 * Math.acos(Math.min(1, Math.abs(pivot.quaternion.w))) : 0
+          });
+        }
+      }
+      return out;
     };
 
     function animate() {
