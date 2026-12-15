@@ -1492,7 +1492,14 @@ export function initWizardChess() {
     let activeDuelSavedCam = null;
     let duelCameraActive = false;
 
+    // While a cinematic capture owns the camera under the "override free cam" setting, camera input
+    // (keys, drag, wheel, presets) is ignored so it cannot fight the duel; the pose is restored afterwards.
+    function isDuelUserLocked() {
+      return duelCameraActive && gameSettings.get().cinematicOverrideFreeCam;
+    }
+
     function yieldDuelCameraControl() {
+      if (isDuelUserLocked()) return;
       if (!duelCameraActive && !activeDuelSavedCam) return;
       duelCameraActive = false;
       activeDuelSavedCam = null;
@@ -1509,6 +1516,7 @@ export function initWizardChess() {
     }
 
     function smoothCameraTo(targetPos, targetLookAt, duration = 0.75) {
+      if (isDuelUserLocked()) return;
       yieldDuelCameraControl();
       flushOrbitControlsDamping();
       const clampedPos = targetPos.clone();
@@ -2490,6 +2498,11 @@ export function initWizardChess() {
         piece.mesh.position.set(bx, by, bz);
       }
 
+      // With the override setting on, settle any OrbitControls damping first so the pose saved here
+      // (and restored after the duel) is exactly where the user's camera rests
+      const overrideFreeCam = isCapture && gameSettings.get().cinematicOverrideFreeCam;
+      if (overrideFreeCam) flushOrbitControlsDamping();
+
       // Save Player Camera State for Smooth Eased Entry & Return
       const savedCamPos = camera.position.clone();
       const savedTarget = orbitControls.target.clone();
@@ -2582,10 +2595,15 @@ export function initWizardChess() {
           isCapture: true,
           hasActiveTransition: Boolean(activeCamTransition),
           hasHeldCameraKeys: heldCameraKeys.size > 0,
-          isPointerDragging: shiftDragState.active
+          isPointerDragging: shiftDragState.active,
+          overrideUserCamera: overrideFreeCam
         });
         duelCameraActive = takeDuelCam;
         if (takeDuelCam) {
+          // Free-cam keyboard flight is suspended for the duel; drop its momentum so it cannot drift afterwards
+          keyMoveVelocity.set(0, 0, 0);
+          keyRotVelocity.yaw = 0;
+          keyRotVelocity.pitch = 0;
           activeDuelSavedCam = {
             pos: savedCamPos.clone(),
             target: savedTarget.clone()
@@ -4067,6 +4085,7 @@ export function initWizardChess() {
 
     function isTypingInInput(el) {
       if (!el) return false;
+      if (el.closest && el.closest('[data-settings-panel]')) return true;
       const tag = (el.tagName || '').toUpperCase();
       if (tag === 'TEXTAREA' || el.isContentEditable) return true;
       if (tag === 'INPUT') {
@@ -5001,6 +5020,7 @@ export function initWizardChess() {
     let cathedralWideSide = 'north'; // toggles 'north' (Rose Window) <-> 'south' (Narthex Triptych) on repeat click of Cathedral
 
     function setCameraPose(posArr, targetArr) {
+      if (isDuelUserLocked()) return;
       yieldDuelCameraControl();
       activeCamTransition = null;
       if (Array.isArray(posArr) && posArr.length === 3) {

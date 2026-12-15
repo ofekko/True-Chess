@@ -15,7 +15,6 @@ test('Simplified Single-Player HUD in src/App.tsx excludes speed sliders, notati
     'btn-ai-move',
     'btn-ai-game',
     'btn-revert',
-    'select-ai-difficulty',
     'btn-reset',
     'btn-cam-player',
     'btn-cam-top',
@@ -29,6 +28,14 @@ test('Simplified Single-Player HUD in src/App.tsx excludes speed sliders, notati
   ]) {
     assert.ok(appTsx.includes(`id="${requiredId}"`), `Missing required HUD control #${requiredId}`);
   }
+
+  // AI difficulty is configured per colour in the Settings panel (the old single HUD selector is gone)
+  assert.ok(appTsx.includes('<SettingsMenu />'), 'HUD must render the settings menu');
+  const settingsTsx = fs.readFileSync(path.join(ROOT, 'src/SettingsMenu.tsx'), 'utf-8');
+  for (const id of ['btn-settings', 'settings-cinematic-override', 'settings-ai-level-white', 'settings-ai-level-black']) {
+    assert.ok(settingsTsx.includes(id), `Missing settings control #${id}`);
+  }
+  assert.ok(!appTsx.includes('select-ai-difficulty'), 'Old single difficulty selector must not coexist with per-side levels');
 
   // Must NOT include camera speed sliders, script mode bar, or multiplayer lobby
   for (const forbiddenId of [
