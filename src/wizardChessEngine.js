@@ -24,6 +24,7 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
+import { gameSettings, resolveAiLevel } from './settings/gameSettings';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
@@ -1446,7 +1447,8 @@ export function initWizardChess() {
     let aiTimer = null;
     let aiThinking = false;
     let aiSearchEpoch = 0;
-    let aiDifficulty = normalizeDifficultyId(localStorage.getItem('wizard_chess_ai_difficulty'));
+    // AI strength is configured per colour in the HUD settings panel (src/settings/gameSettings.ts)
+    const getAiLevel = (color) => normalizeDifficultyId(resolveAiLevel(gameSettings.get(), color));
     let lastAiEngineUsed = 'stockfish-19-lite';
     let lastAiDepth = null;
     let boardInitialized = false;
@@ -1461,17 +1463,9 @@ export function initWizardChess() {
     window.addEventListener('pointerdown', unlockMoveSfx, { passive: true });
     window.addEventListener('keydown', unlockMoveSfx, { passive: true });
 
+    // Legacy single-difficulty API (test hooks): applies the same level to both colours
     function setAIDifficulty(nextDiff) {
-      aiDifficulty = normalizeDifficultyId(nextDiff);
-      try {
-        localStorage.setItem('wizard_chess_ai_difficulty', aiDifficulty);
-      } catch {
-        // Ignore storage errors in restricted contexts
-      }
-      const sel = document.getElementById('select-ai-difficulty');
-      if (sel && sel.value !== aiDifficulty) {
-        sel.value = aiDifficulty;
-      }
+      gameSettings.setAiLevelBothSides(nextDiff);
       updateTurnUI();
     }
 
@@ -3064,12 +3058,14 @@ export function initWizardChess() {
         Math.floor(moveHistory.length / 2) + 1
       );
 
+      // The AI playing this turn uses its own colour's level for both its search and its draw judgement
+      const aiLevel = getAiLevel(turnAtStart);
       aiThinking = true;
       updateTurnUI();
 
       let sfResult = null;
       try {
-        sfResult = await stockfishClient.getBestMove(fen, aiDifficulty, 3500);
+        sfResult = await stockfishClient.getBestMove(fen, aiLevel, 3500);
       } catch {
         sfResult = null;
       }
@@ -3099,7 +3095,8 @@ export function initWizardChess() {
             evalCp,
             mateIn,
             boardSummary,
-            responderMaterialLead
+            responderMaterialLead,
+            difficulty: aiLevel
           });
           const responderName = turnAtStart === 'w' ? 'White AI' : 'Black AI';
           aiStalemateState.pendingOfferBy = null;
@@ -3134,6 +3131,7 @@ export function initWizardChess() {
             mateIn,
             boardSummary,
             lastDeclinedHalfmove: aiStalemateState.lastDeclinedHalfmove,
+            difficulty: aiLevel,
             isRepetitionShuffle: isRepetitionShuffle(moveHistory.map((h) => h.move))
           });
           if (offerDecision.offer) {
@@ -4486,7 +4484,8 @@ export function initWizardChess() {
       }
 
       document.body.dataset.aiEngine = lastAiEngineUsed;
-      document.body.dataset.aiDifficulty = aiDifficulty;
+      document.body.dataset.aiLevelWhite = getAiLevel('w');
+      document.body.dataset.aiLevelBlack = getAiLevel('b');
       document.body.dataset.aiThinking = aiThinking ? 'true' : 'false';
       document.body.dataset.aiSelfPlay = aiSelfPlay ? 'true' : 'false';
       document.body.dataset.stockfishStatus = stockfishClient.getStatus();
@@ -4507,10 +4506,6 @@ export function initWizardChess() {
       if (btnSideToggle) {
         btnSideToggle.style.display = 'inline-flex';
         btnSideToggle.textContent = playerColor === 'w' ? 'Play as Black' : 'Play as White';
-      }
-      const diffSelect = document.getElementById('select-ai-difficulty');
-      if (diffSelect && diffSelect.value !== aiDifficulty) {
-        diffSelect.value = aiDifficulty;
       }
       if (roomPill) {
         roomPill.style.display = 'none';
@@ -5098,14 +5093,6 @@ export function initWizardChess() {
       revertPreviousMove();
     });
 
-    const diffSelectEl = document.getElementById('select-ai-difficulty');
-    if (diffSelectEl) {
-      diffSelectEl.value = aiDifficulty;
-      diffSelectEl.addEventListener('change', (e) => {
-        setAIDifficulty(e.target.value);
-      });
-    }
-
     document.getElementById('btn-side-toggle')?.addEventListener('click', () => {
       if (gameMode !== 'single') return;
       aiSelfPlay = false;
@@ -5413,7 +5400,7 @@ export function initWizardChess() {
         playerColor,
         currentTurn,
         aiSelfPlay,
-        aiDifficulty,
+        aiLevels: { w: getAiLevel('w'), b: getAiLevel('b') },
         aiThinking,
         aiEngine: lastAiEngineUsed,
         aiSearchDepth: lastAiDepth,

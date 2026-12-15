@@ -4,7 +4,8 @@ import {
   analyzeBoardMaterialForStalemate,
   shouldAiOfferStalemate,
   evaluateAiStalemateResponse,
-  isRepetitionShuffle
+  isRepetitionShuffle,
+  drawEvalBandCp
 } from './aiStalemateNegotiation.ts';
 
 function emptyBoard() {
@@ -179,4 +180,21 @@ test('Receiver judges from its own side: refuses when better / mating / up mater
   // dead draws are always accepted
   assert.equal(decide({ evalCp: 200, boardSummary: summaryOf([[5, 4, 'knight', 'w']]) }).accept, true);
   assert.equal(decide({ evalCp: 100, boardSummary: middlegame, responderMaterialLead: 0 }).accept, false);
+});
+
+test('Draw judgement follows each side\'s own level (band: novice 40, club 30, master 30, GM 25)', () => {
+  assert.equal(drawEvalBandCp('novice'), 40);
+  assert.equal(drawEvalBandCp('club'), 30);
+  assert.equal(drawEvalBandCp('grandmaster'), 25);
+  assert.equal(drawEvalBandCp(undefined), 30);
+  const ctx = { boardSummary: rookEnding, halfmoveClock: 12, evalCp: 35 };
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...ctx, difficulty: 'novice' })).offer, true);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...ctx, difficulty: 'club' })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...ctx, evalCp: 28, difficulty: 'grandmaster' })).offer, false);
+  assert.equal(shouldAiOfferStalemate(offerCtx({ ...ctx, evalCp: 25, difficulty: 'grandmaster' })).offer, true);
+
+  const respond = (evalCp: number, difficulty: 'novice' | 'grandmaster') =>
+    evaluateAiStalemateResponse({ responderColor: 'b', evalCp, boardSummary: rookEnding, responderMaterialLead: 0, difficulty });
+  assert.equal(respond(35, 'novice').accept, true);
+  assert.equal(respond(35, 'grandmaster').accept, false);
 });
