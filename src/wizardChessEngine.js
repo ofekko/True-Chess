@@ -2323,6 +2323,7 @@ export function initWizardChess() {
       piece.mesh.rotation.y = moveHeading;
       playPieceClip(piece, 'Move', true, 0.10);
       moveSfxPlayer.playMoveSound({ volume: 0.84 });
+      moveSfxPlayer.playDrag({ volume: 0.45 }); // layered travel sound; every human/AI/remote/scripted move goes through here
 
       // Detect Castling (King moves 2 files horizontally: e1->g1/c1 or e8->g8/c8) and animate the Rook simultaneously
       const isCastling = piece.type === 'king' && fromR === toR && Math.abs(toC - fromC) === 2;
@@ -2336,7 +2337,8 @@ export function initWizardChess() {
         const rDz = castleRookEndPos.z - castleRookStartPos.z;
         castleRook.mesh.rotation.y = Math.atan2(rDx, rDz);
         playPieceClip(castleRook, 'Move', true, 0.10);
-        setTimeout(() => moveSfxPlayer.playMoveSound({ volume: 0.7 }), 110);
+        // Castle sound replaces the rook's extra move thunk, layered with the king's move sound
+        setTimeout(() => moveSfxPlayer.playCastle({ volume: 0.8 }), 110);
       }
 
       // Defending enemy statue turns to face the incoming attacker shield-to-shield
@@ -2652,6 +2654,8 @@ export function initWizardChess() {
       let prevCamPos = camera.position.clone();
       let prevPiecePos = piece.mesh.position.clone();
 
+      let promotionSfxPlayed = false;
+
       function finishMove() {
         resetBystandersToHome();
         boardState[fromR][fromC] = null;
@@ -2682,6 +2686,8 @@ export function initWizardChess() {
           const promoted = instantiatePiece(promoType, piece.color, toR, toC);
           promoted.hasMoved = true;
           boardState[toR][toC] = promoted;
+          moveSfxPlayer.playPromote({ volume: 0.7 });
+          promotionSfxPlayed = true;
         } else {
           piece.mesh.position.copy(endPos);
           piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
@@ -2708,6 +2714,15 @@ export function initWizardChess() {
         currentTurn = currentTurn === 'w' ? 'b' : 'w';
         activeForwardMoveMeta = null;
         isAnimatingMove = false;
+        // Check / checkmate stingers, layered over the move sounds. Mate replaces check (no double hit).
+        // Staggered after a promotion sound so the two don't stack on the same instant.
+        if (isKingInCheck(currentTurn, boardState)) {
+          const isMate = getAllLegalMoves(currentTurn).length === 0;
+          const playCheckSfx = () =>
+            isMate ? moveSfxPlayer.playCheckmate({ volume: 0.8 }) : moveSfxPlayer.playCheck({ volume: 0.7 });
+          if (promotionSfxPlayed) setTimeout(playCheckSfx, 200);
+          else playCheckSfx();
+        }
         updateTurnUI();
         maybeScheduleAIMove();
       }

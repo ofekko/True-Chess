@@ -2,7 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createMoveSfxSelector, MOVE_SFX_FILES, MoveSfxPlayer } from './moveSfxPlayer.ts';
+import {
+  createMoveSfxSelector,
+  EVENT_SFX_FILES,
+  EVENT_SFX_PITCH_SPREAD,
+  MOVE_SFX_FILES,
+  MoveSfxPlayer,
+  randomPlaybackRate,
+} from './moveSfxPlayer.ts';
 
 test('All 9 attached .opus move SFX files exist in public/assets/aistudio', () => {
   assert.equal(MOVE_SFX_FILES.length, 9);
@@ -45,4 +52,56 @@ test('MoveSfxPlayer tracks playback telemetry cleanly in non-browser environment
   assert.equal(status.playCount, 2);
   assert.equal(status.lastPlayedIndex, idx2);
   assert.equal(status.lastPlayedFile, MOVE_SFX_FILES[idx2!]);
+});
+
+test('All 6 event SFX (castle, check, checkmate, promote, drag, notify) exist and are registered for preload', () => {
+  const names = Object.keys(EVENT_SFX_FILES).sort();
+  assert.deepEqual(names, ['castle', 'check', 'checkmate', 'drag', 'notify', 'promote']);
+  for (const rel of Object.values(EVENT_SFX_FILES)) {
+    const abs = path.join(process.cwd(), 'public', rel);
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 500, `Missing event SFX asset: ${abs}`);
+  }
+  const status = new MoveSfxPlayer().getStatus();
+  assert.equal(status.totalClips, 9, 'move clip count is unchanged');
+  assert.equal(status.eventClips.total, 6);
+});
+
+test('Event sounds get a random playbackRate within ±5% and use the injected rng', () => {
+  assert.equal(randomPlaybackRate(() => 0.5), 1);
+  assert.ok(Math.abs(randomPlaybackRate(() => 0) - (1 - EVENT_SFX_PITCH_SPREAD)) < 1e-9);
+  assert.ok(Math.abs(randomPlaybackRate(() => 0.999999) - (1 + EVENT_SFX_PITCH_SPREAD)) < 1e-4);
+
+  const player = new MoveSfxPlayer();
+  for (let i = 0; i < 200; i++) {
+    const rate = player.playCheck()!;
+    assert.ok(rate >= 0.95 && rate <= 1.05, `rate out of range: ${rate}`);
+  }
+});
+
+test('Event sounds are tracked in telemetry and respect mute like move sounds', () => {
+  const player = new MoveSfxPlayer();
+  player.setMuted(true);
+  assert.notEqual(player.playCastle(), null);
+  assert.notEqual(player.playCheckmate(), null);
+  assert.notEqual(player.playMoveSound(), null);
+  let status = player.getStatus();
+  assert.equal(status.muted, true);
+  assert.equal(status.eventPlayCount, 2);
+  assert.equal(status.lastEvent, 'checkmate');
+  assert.equal(status.playCount, 1, 'event sounds do not touch the move-sound counters');
+  assert.equal(player.playEventSound('nope' as never), null);
+  player.setMuted(false);
+  player.playPromote();
+  player.playDrag();
+  status = player.getStatus();
+  assert.equal(status.eventPlayCount, 4);
+  assert.equal(status.lastEvent, 'drag');
+});
+
+test('playNotify is exposed on the player but never triggered by the game engine', () => {
+  const player = new MoveSfxPlayer();
+  assert.equal(typeof player.playNotify, 'function');
+  assert.equal(player.getStatus().eventPlayCount, 0, 'nothing plays automatically');
+  const engine = fs.readFileSync(path.join(process.cwd(), 'src/wizardChessEngine.js'), 'utf-8');
+  assert.ok(!engine.includes('playNotify'), 'engine must not trigger the notify sound yet');
 });
