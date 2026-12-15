@@ -10,6 +10,25 @@ export const MOVE_SFX_FILES = [
   'assets/aistudio/9_f7de9994.opus',
 ] as const;
 
+/** One-shot event sounds layered over (or accompanying) the move sounds. */
+export const EVENT_SFX_FILES = {
+  castle: 'assets/aistudio/castle_6e2940e2.opus',
+  check: 'assets/aistudio/check_a45eb961.opus',
+  checkmate: 'assets/aistudio/checkmate_d74502f9.opus',
+  promote: 'assets/aistudio/promote_b5a0a380.opus',
+  drag: 'assets/aistudio/drag_b4b18bb1.opus',
+  notify: 'assets/aistudio/notify_99775d76.opus',
+} as const;
+
+export type EventSfxName = keyof typeof EVENT_SFX_FILES;
+
+/** Event sounds have a single variation, so each play gets a random playbackRate within 1 ± this fraction. */
+export const EVENT_SFX_PITCH_SPREAD = 0.05;
+
+export function randomPlaybackRate(rng: () => number = Math.random, spread: number = EVENT_SFX_PITCH_SPREAD): number {
+  return 1 + (rng() * 2 - 1) * spread;
+}
+
 export interface MoveSfxStatus {
   totalClips: number;
   loadedCount: number;
@@ -18,6 +37,10 @@ export interface MoveSfxStatus {
   lastPlayedIndex: number | null;
   lastPlayedFile: string | null;
   muted: boolean;
+  eventClips: { total: number; loaded: number; decoded: number };
+  eventPlayCount: number;
+  lastEvent: EventSfxName | null;
+  lastEventRate: number | null;
 }
 
 /**
@@ -66,6 +89,9 @@ function resolveAssetUrl(relativePath: string): string {
 
 export class MoveSfxPlayer {
   private readonly urls: string[];
+  private readonly moveCount: number;
+  private readonly eventNames: EventSfxName[];
+  private readonly rng: () => number;
   private readonly pickNextIndex: () => number;
   private rawBuffers: Array<ArrayBuffer | null>;
   private decodedBuffers: Array<AudioBuffer | null>;
@@ -77,13 +103,25 @@ export class MoveSfxPlayer {
   private playCount = 0;
   private lastPlayedIndex: number | null = null;
   private lastPlayedFile: string | null = null;
+  private eventPlayCount = 0;
+  private lastEvent: EventSfxName | null = null;
+  private lastEventRate: number | null = null;
 
-  constructor(files: readonly string[] = MOVE_SFX_FILES) {
-    this.urls = files.map(resolveAssetUrl);
-    this.pickNextIndex = createMoveSfxSelector(files.length);
-    this.rawBuffers = Array.from({ length: files.length }, () => null);
-    this.decodedBuffers = Array.from({ length: files.length }, () => null);
-    this.htmlAudios = Array.from({ length: files.length }, () => null);
+  // Clips are stored move clips first, then event clips in EVENT_SFX_FILES key order.
+  constructor(
+    files: readonly string[] = MOVE_SFX_FILES,
+    eventFiles: Partial<Record<EventSfxName, string>> = EVENT_SFX_FILES,
+    rng: () => number = Math.random
+  ) {
+    this.eventNames = (Object.keys(eventFiles) as EventSfxName[]).filter((name) => eventFiles[name]);
+    const allFiles = [...files, ...this.eventNames.map((name) => eventFiles[name] as string)];
+    this.moveCount = files.length;
+    this.rng = rng;
+    this.urls = allFiles.map(resolveAssetUrl);
+    this.pickNextIndex = createMoveSfxSelector(files.length, rng);
+    this.rawBuffers = Array.from({ length: allFiles.length }, () => null);
+    this.decodedBuffers = Array.from({ length: allFiles.length }, () => null);
+    this.htmlAudios = Array.from({ length: allFiles.length }, () => null);
   }
 
   private ensureAudioContext(): AudioContext | null {
@@ -173,7 +211,7 @@ export class MoveSfxPlayer {
   }
 
   public playMoveSound(options: { volume?: number } = {}): number | null {
-    if (this.urls.length === 0) return null;
+    if (this.moveCount === 0) return null;
     const idx = this.pickNextIndex();
     this.playCount += 1;
     this.lastPlayedIndex = idx;
@@ -181,7 +219,37 @@ export class MoveSfxPlayer {
 
     if (this.muted) return idx;
 
-    const volume = Math.max(0, Math.min(1, options.volume ?? 0.82));
+    this.startClip(idx, Math.max(0, Math.min(1, options.volume ?? 0.82)), 1);
+    return idx;
+  }
+
+  /**
+   * Plays a single-variation event sound with a slight random pitch (playbackRate 0.95–1.05).
+   * Returns the playbackRate used, or null if the sound is unknown. Honors mute like move sounds.
+   */
+  public playEventSound(name: EventSfxName, options: { volume?: number } = {}): number | null {
+    const idx = this.eventNames.indexOf(name);
+    if (idx < 0) return null;
+    const rate = randomPlaybackRate(this.rng);
+    this.eventPlayCount += 1;
+    this.lastEvent = name;
+    this.lastEventRate = rate;
+
+    if (this.muted) return rate;
+
+    this.startClip(this.moveCount + idx, Math.max(0, Math.min(1, options.volume ?? 0.7)), rate);
+    return rate;
+  }
+
+  public playCastle(options: { volume?: number } = {}) { return this.playEventSound('castle', options); }
+  public playCheck(options: { volume?: number } = {}) { return this.playEventSound('check', options); }
+  public playCheckmate(options: { volume?: number } = {}) { return this.playEventSound('checkmate', options); }
+  public playPromote(options: { volume?: number } = {}) { return this.playEventSound('promote', options); }
+  public playDrag(options: { volume?: number } = {}) { return this.playEventSound('drag', options); }
+  /** Preloaded and exposed, but intentionally not triggered anywhere in the game yet. */
+  public playNotify(options: { volume?: number } = {}) { return this.playEventSound('notify', options); }
+
+  private startClip(idx: number, volume: number, rate: number): void {
     const ctx = this.ensureAudioContext();
     if (ctx) {
       if (ctx.state === 'suspended') {
@@ -192,12 +260,13 @@ export class MoveSfxPlayer {
         try {
           const source = ctx.createBufferSource();
           source.buffer = buffer;
+          source.playbackRate.value = rate;
           const gain = ctx.createGain();
           gain.gain.value = volume;
           source.connect(gain);
           gain.connect(ctx.destination);
           source.start(0);
-          return idx;
+          return;
         } catch {
           // Fall through to HTMLAudioElement
         }
@@ -211,25 +280,33 @@ export class MoveSfxPlayer {
       try {
         const instance = (baseAudio.cloneNode() as HTMLAudioElement) || baseAudio;
         instance.volume = volume;
+        if (rate !== 1) instance.preservesPitch = false; // vary pitch, not just speed
+        instance.playbackRate = rate;
         instance.currentTime = 0;
         instance.play().catch(() => {});
       } catch {
         // Ignore headless autoplay restrictions cleanly
       }
     }
-
-    return idx;
   }
 
   public getStatus(): MoveSfxStatus {
     return {
-      totalClips: this.urls.length,
-      loadedCount: this.rawBuffers.filter(Boolean).length,
-      decodedCount: this.decodedBuffers.filter(Boolean).length,
+      totalClips: this.moveCount,
+      loadedCount: this.rawBuffers.slice(0, this.moveCount).filter(Boolean).length,
+      decodedCount: this.decodedBuffers.slice(0, this.moveCount).filter(Boolean).length,
       playCount: this.playCount,
       lastPlayedIndex: this.lastPlayedIndex,
       lastPlayedFile: this.lastPlayedFile,
       muted: this.muted,
+      eventClips: {
+        total: this.eventNames.length,
+        loaded: this.rawBuffers.slice(this.moveCount).filter(Boolean).length,
+        decoded: this.decodedBuffers.slice(this.moveCount).filter(Boolean).length,
+      },
+      eventPlayCount: this.eventPlayCount,
+      lastEvent: this.lastEvent,
+      lastEventRate: this.lastEventRate,
     };
   }
 }
