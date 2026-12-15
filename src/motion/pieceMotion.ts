@@ -57,6 +57,9 @@ export const DEFAULT_MOTION_TUNING: MotionTuning = {
   restVelocityEpsilon: 2e-3,
 };
 
+/** A root jump larger than this in one frame is a teleport (reset/restore), not travel (m). */
+export const TELEPORT_DISTANCE = 0.25;
+
 export interface MotionInput {
   /** Root (logical) world position this frame. */
   x: number;
@@ -170,6 +173,12 @@ export class PieceMotion {
   update(dt: number, input: MotionInput): MotionOutput {
     if (!this.initialized) this.reset(input.x, input.z, input.targetHeading);
     const t = this.tuning;
+    if (Math.hypot(input.x - this.lastX, input.z - this.lastZ) > TELEPORT_DISTANCE) {
+      // Board reset / snapshot restore / instant move: re-seat the follower instead of lurching
+      this.followX.value = this.lastX = input.x;
+      this.followZ.value = this.lastZ = input.z;
+      this.followX.velocity = this.followZ.velocity = 0;
+    }
     const steps = this.clock.advance(dt);
     const h = this.clock.step;
     for (let i = 0; i < steps; i++) {
