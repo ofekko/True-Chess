@@ -93,7 +93,7 @@ test('cinematic override toggle persists and notifies subscribers', () => {
 test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
   for (const storage of [null, throwingStorage]) {
     const store = createGameSettingsStore(storage);
-    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club' });
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble' });
     store.setCinematicOverrideFreeCam(false);
     store.setAiLevel('w', 'master');
     assert.equal(store.get().cinematicOverrideFreeCam, false);

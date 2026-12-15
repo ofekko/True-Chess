@@ -24,7 +24,7 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
-import { gameSettings, resolveAiLevel } from './settings/gameSettings';
+import { gameSettings, normalizePieceSkin, resolveAiLevel } from './settings/gameSettings';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
@@ -841,6 +841,11 @@ export function initWizardChess() {
     // =========================================================================
     const gltfLoader = new GLTFLoader();
     const pieceTemplates = {};
+    // Static marble skin (default): one template per type, no rig/clips; see tools/split-marble-pieces.mjs
+    const marblePieceTemplates = {};
+    let marblePieceMats = null;
+    let activePieceSkin = normalizePieceSkin(gameSettings.get().pieceSkin);
+    let pendingPieceSkinRebuild = false;
     const activeMixers = [];
     const shatterDebris = [];
     const clock = new THREE.Clock();
@@ -1138,7 +1143,7 @@ export function initWizardChess() {
     async function loadAllAssets() {
       const loaderBar = document.getElementById('loader-bar');
       const loaderText = document.getElementById('loader-text');
-      const totalItems = PIECE_TYPES.length + 1;
+      const totalItems = PIECE_TYPES.length + 2;
 
       async function loadGltfModel(baseName) {
         let arrayBuffer = null;
@@ -1424,7 +1429,89 @@ export function initWizardChess() {
         });
       }
 
+      // 3. Load the static marble piece set (default skin). A failure falls back to the animated set.
+      try {
+        await loadMarblePieceSet();
+        bumpProgress('Polished Marble Set Loaded...');
+      } catch (err) {
+        console.warn('Marble piece set load warning:', err);
+        bumpProgress('Loaded marble');
+      }
+
       document.getElementById('loading-overlay')?.classList.add('hidden');
+    }
+
+    function createMarblePieceMaterial(map, isWhite) {
+      const params = {
+        color: 0xffffff,
+        map,
+        roughness: isWhite ? 0.34 : 0.3,
+        metalness: 0.0,
+        envMapIntensity: isWhite ? 0.75 : 0.9
+      };
+      // Software GL renders MeshPhysicalMaterial slowly; the clearcoat polish is a GPU-only nicety
+      return isSoftwareGl
+        ? new THREE.MeshStandardMaterial(params)
+        : new THREE.MeshPhysicalMaterial({ ...params, clearcoat: 0.35, clearcoatRoughness: 0.22 });
+    }
+
+    async function loadMarblePieceSet() {
+      const textureLoader = new THREE.TextureLoader();
+      const loadTexture = (url) =>
+        new Promise((resolve) => {
+          textureLoader.load(
+            url,
+            (tex) => {
+              tex.colorSpace = THREE.SRGBColorSpace;
+              tex.flipY = false; // glTF UV convention
+              tex.anisotropy = maxAniso;
+              resolve(tex);
+            },
+            undefined,
+            () => {
+              console.warn(`Marble texture load warning: ${url}`);
+              resolve(null);
+            }
+          );
+        });
+      const [glbRes, whiteMap, blackMap] = await Promise.all([
+        fetch('./assets/glb/marble_pieces.glb'),
+        loadTexture('./assets/textures/marble/albedo_white.webp'),
+        loadTexture('./assets/textures/marble/albedo_black.webp')
+      ]);
+      if (!glbRes.ok) throw new Error(`Failed to fetch marble_pieces.glb (${glbRes.status})`);
+      const arrayBuffer = await glbRes.arrayBuffer();
+      const gltf = await new Promise((resolve, reject) => {
+        gltfLoader.parse(arrayBuffer, './assets/glb/', resolve, reject);
+      });
+      marblePieceMats = {
+        w: createMarblePieceMaterial(whiteMap, true),
+        b: createMarblePieceMaterial(blackMap, false)
+      };
+      for (const type of PIECE_TYPES) {
+        const node = gltf.scene.getObjectByName(type);
+        if (!node) {
+          console.warn(`Marble piece set is missing "${type}"`);
+          continue;
+        }
+        const holder = new THREE.Group();
+        holder.add(node.clone());
+        marblePieceTemplates[type] = { scene: holder, animations: [], isStatic: true };
+      }
+    }
+
+    function getPieceTemplate(type, color) {
+      if (activePieceSkin === 'marble' && marblePieceTemplates[type]) {
+        return marblePieceTemplates[type];
+      }
+      return pieceTemplates[`${type}_${color}`];
+    }
+
+    function pieceMaterialFor(color) {
+      if (activePieceSkin === 'marble' && marblePieceMats) {
+        return marblePieceMats[color === 'w' ? 'w' : 'b'];
+      }
+      return color === 'w' ? whitePieceMat : blackPieceMat;
     }
 
     // =========================================================================
@@ -1549,13 +1636,25 @@ export function initWizardChess() {
       }
     }
 
-    function instantiatePiece(type, color, r, c) {
-      const tpl = pieceTemplates[`${type}_${color}`];
+    // Builds a piece's mesh hierarchy (and mixer/actions for rigged skins) for the active skin.
+    function buildPieceVisual(type, color) {
+      const tpl = getPieceTemplate(type, color);
       let root;
       let mixer = null;
       const actions = {};
 
-      if (tpl && tpl.scene) {
+      if (tpl && tpl.isStatic) {
+        // Static marble skin: rigid mesh, no mixer or clips (playPieceClip becomes a no-op)
+        root = tpl.scene.clone();
+        const mat = pieceMaterialFor(color);
+        root.traverse((child) => {
+          if (child.isMesh) {
+            child.material = mat;
+            child.castShadow = true;
+            child.receiveShadow = true;
+          }
+        });
+      } else if (tpl && tpl.scene) {
         root = SkeletonUtils.clone(tpl.scene);
         const primaryMat = color === 'w' ? whitePieceMat : blackPieceMat;
         root.traverse((child) => {
@@ -1588,6 +1687,11 @@ export function initWizardChess() {
           color === 'w' ? whitePieceMat : blackPieceMat
         );
       }
+      return { root, mixer, actions };
+    }
+
+    function instantiatePiece(type, color, r, c) {
+      const { root, mixer, actions } = buildPieceVisual(type, color);
 
       const worldPos = boardToWorld(r, c);
       root.position.copy(worldPos);
@@ -1616,6 +1720,58 @@ export function initWizardChess() {
       playPieceClip(pieceObj, 'Idle', true, 0);
       return pieceObj;
     }
+
+    // Swaps every piece on the board to the active skin in place, keeping board state, piece objects,
+    // positions/orientations (including a fallen checkmated king) and selection untouched.
+    function canRebuildPieceSkinNow() {
+      return !isAnimatingMove && !(checkmateState.active && checkmateState.phase !== 'fallen' && checkmateState.phase !== 'none');
+    }
+
+    function rebuildPieceMeshesForSkin() {
+      pendingPieceSkinRebuild = false;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const piece = boardState[r][c];
+          if (!piece || !piece.mesh) continue;
+          const old = piece.mesh;
+          const { root, mixer, actions } = buildPieceVisual(piece.type, piece.color);
+          root.position.copy(old.position);
+          root.quaternion.copy(old.quaternion);
+          root.scale.copy(old.scale);
+          root.visible = old.visible;
+          if (piece.mixer) {
+            piece.mixer.stopAllAction();
+            const idx = activeMixers.indexOf(piece.mixer);
+            if (idx !== -1) activeMixers.splice(idx, 1);
+          }
+          scene.remove(old);
+          scene.add(root);
+          piece.mesh = root;
+          piece.mixer = mixer;
+          piece.actions = actions;
+          piece.currentAction = null;
+          root.traverse((child) => {
+            child.userData.piece = piece;
+          });
+          playPieceClip(piece, 'Idle', true, 0);
+        }
+      }
+      renderer.shadowMap.needsUpdate = true;
+    }
+
+    function setPieceSkin(skin) {
+      const next = normalizePieceSkin(skin);
+      if (next === activePieceSkin) return activePieceSkin;
+      activePieceSkin = next;
+      if (!boardInitialized) return activePieceSkin;
+      if (canRebuildPieceSkinNow()) rebuildPieceMeshesForSkin();
+      else pendingPieceSkinRebuild = true; // applied as soon as the current move/checkmate animation ends
+      return activePieceSkin;
+    }
+
+    gameSettings.subscribe(() => {
+      setPieceSkin(gameSettings.get().pieceSkin);
+    });
 
     // Exact per-piece Attack keyframe synchronization (24 fps Blender clips, zero overhead suspension freeze):
     // - All 6 pieces wind up smoothly through Frame 8..10 (0.29s..0.38s), launch their weapon strike at Frame 9..10 (0.35s..0.38s),
@@ -2157,7 +2313,7 @@ export function initWizardChess() {
     const sharedShardGeo = new THREE.DodecahedronGeometry(1, 0);
 
     function spawnStoneShatter(worldPos, color) {
-      const mat = color === 'w' ? whitePieceMat : blackPieceMat;
+      const mat = pieceMaterialFor(color);
       for (let i = 0; i < 32; i++) {
         const sz = 0.024 + Math.random() * 0.048;
         const frag = new THREE.Mesh(sharedShardGeo, mat);
@@ -2660,6 +2816,9 @@ export function initWizardChess() {
 
       let elapsed = 0;
       let attackAnimStarted = false;
+      let strikeLeanBaseQuat = null;
+      const strikeLeanAxis = new THREE.Vector3();
+      const strikeLeanQuat = new THREE.Quaternion();
       let defenderFlinchTriggered = false;
       let shatterTriggered = false;
       let impactActualTime = tImpact;
@@ -2671,6 +2830,10 @@ export function initWizardChess() {
       let promotionSfxPlayed = false;
 
       function finishMove() {
+        if (strikeLeanBaseQuat) {
+          piece.mesh.quaternion.copy(strikeLeanBaseQuat);
+          strikeLeanBaseQuat = null;
+        }
         resetBystandersToHome();
         boardState[fromR][fromC] = null;
         boardState[toR][toC] = piece;
@@ -2821,7 +2984,29 @@ export function initWizardChess() {
             phaseProgress = Math.min(1, (elapsed - tApproach) / Math.max(0.05, tStrikeDone - tApproach));
             if (!attackAnimStarted) {
               attackAnimStarted = true;
-              playPieceClip(piece, 'Attack', false, 0.08);
+              const hasAttackClip = Object.keys(piece.actions || {}).some((k) => k.toLowerCase().includes('attack'));
+              if (hasAttackClip) {
+                playPieceClip(piece, 'Attack', false, 0.08);
+              } else {
+                // Static skins have no rig: substitute a whole-piece lean toward the target (pivoting on the base)
+                strikeLeanBaseQuat = piece.mesh.quaternion.clone();
+              }
+            }
+            if (strikeLeanBaseQuat) {
+              const tAtk = (elapsed - tApproach) * atkProfile.timeScale;
+              let lean;
+              if (tAtk < SWING_START_CLIP_TIME) {
+                lean = -0.10 * Math.min(1, tAtk / Math.max(0.05, SWING_START_CLIP_TIME));
+              } else if (tAtk < BLOW_CLIP_TIME) {
+                const sLean = (tAtk - SWING_START_CLIP_TIME) / Math.max(0.05, BLOW_CLIP_TIME - SWING_START_CLIP_TIME);
+                lean = -0.10 + 0.34 * Math.sin(sLean * Math.PI * 0.5);
+              } else {
+                lean = 0.24 * (1 - easeInOutCubic(Math.min(1, (tAtk - BLOW_CLIP_TIME) / 0.3)));
+              }
+              const dirLen = Math.hypot(dirX, dirZ) || 1;
+              strikeLeanAxis.set(dirZ / dirLen, 0, -dirX / dirLen);
+              strikeLeanQuat.setFromAxisAngle(strikeLeanAxis, lean);
+              piece.mesh.quaternion.copy(strikeLeanQuat).multiply(strikeLeanBaseQuat);
             }
 
             // Keep any bystanders immediately adjacent to strikePos yielded slightly outward during the weapon swing
@@ -2933,6 +3118,10 @@ export function initWizardChess() {
         } else {
           // Phase 3: Complete Advance onto Captured Square & Smooth Unhurried Camera Ease-Back
           phaseName = 'return';
+          if (strikeLeanBaseQuat) {
+            piece.mesh.quaternion.copy(strikeLeanBaseQuat);
+            strikeLeanBaseQuat = null;
+          }
           const uReturn = Math.min(1, (elapsed - tStrikeDone) / Math.max(0.1, totalDuration - tStrikeDone));
           phaseProgress = uReturn;
           const easeRet = easeInOutCubic(uReturn);
@@ -4158,7 +4347,7 @@ export function initWizardChess() {
     // Feature 7: Checkmate Rigged King Fall-Over Animation & Cathedral Overlay
     // =========================================================================
     function spawnKingFallImpact(worldPos, color) {
-      const mat = color === 'w' ? whitePieceMat : blackPieceMat;
+      const mat = pieceMaterialFor(color);
       for (let i = 0; i < 18; i++) {
         const sz = 0.015 + Math.random() * 0.028;
         const geo = new THREE.DodecahedronGeometry(sz, 0);
@@ -5614,6 +5803,10 @@ export function initWizardChess() {
       elapsedTotal += dt;
       advanceGameTimer();
       const prevCamPos = camera.position.clone();
+
+      if (pendingPieceSkinRebuild && boardInitialized && canRebuildPieceSkinNow()) {
+        rebuildPieceMeshesForSkin();
+      }
 
       for (const mixer of activeMixers) {
         mixer.update(dt);
