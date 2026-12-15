@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DIFFICULTY_LEVEL_OPTIONS,
+  PIECE_SKIN_OPTIONS,
   gameSettings,
   type SideColor,
 } from './settings/gameSettings';
@@ -115,6 +116,28 @@ export default function SettingsMenu() {
               </span>
             </span>
           </label>
+
+          <div className="settings-section-label">Skins</div>
+          <div className="settings-row">
+            <label className="settings-label" htmlFor="settings-piece-skin">
+              Piece set
+            </label>
+            <select
+              className="hud-select settings-select"
+              id="settings-piece-skin"
+              value={settings.pieceSkin}
+              onChange={(e) => gameSettings.setPieceSkin(e.target.value)}
+            >
+              {PIECE_SKIN_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="settings-hint">
+            Marble is a polished static set; Animated is the rigged stone set. Switching applies right away, or as soon as a move in progress finishes.
+          </div>
 
           <div className="settings-section-label">AI strength</div>
           <LevelSelect color="w" label="White AI level" value={settings.aiLevelWhite} />

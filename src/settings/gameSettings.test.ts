@@ -5,6 +5,7 @@ import {
   loadGameSettings,
   resolveAiLevel,
   SETTINGS_KEYS,
+  normalizePieceSkin,
   type KeyValueStorage,
 } from './gameSettings.ts';
 import { normalizeDifficultyId } from '../chess/stockfishProtocol.ts';
@@ -92,10 +93,32 @@ test('cinematic override toggle persists and notifies subscribers', () => {
 test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
   for (const storage of [null, throwingStorage]) {
     const store = createGameSettingsStore(storage);
-    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club' });
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble' });
     store.setCinematicOverrideFreeCam(false);
     store.setAiLevel('w', 'master');
     assert.equal(store.get().cinematicOverrideFreeCam, false);
     assert.equal(store.get().aiLevelWhite, 'master');
   }
+});
+
+test('piece skin: defaults to marble, persists, and normalises bad values', () => {
+  assert.equal(loadGameSettings(memoryStorage()).pieceSkin, 'marble');
+  assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.pieceSkin]: 'animated' })).pieceSkin, 'animated');
+  assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.pieceSkin]: 'gold' })).pieceSkin, 'marble');
+  assert.equal(loadGameSettings(throwingStorage).pieceSkin, 'marble');
+  assert.equal(normalizePieceSkin(undefined), 'marble');
+
+  const storage = memoryStorage();
+  const store = createGameSettingsStore(storage);
+  let notified = 0;
+  store.subscribe(() => notified++);
+  store.setPieceSkin('animated');
+  assert.equal(store.get().pieceSkin, 'animated');
+  assert.equal(storage.data[SETTINGS_KEYS.pieceSkin], 'animated');
+  assert.equal(loadGameSettings(storage).pieceSkin, 'animated');
+  store.setPieceSkin('not-a-skin');
+  assert.equal(store.get().pieceSkin, 'marble');
+  assert.equal(storage.data[SETTINGS_KEYS.pieceSkin], 'marble');
+  assert.equal(notified, 2);
+  assert.doesNotThrow(() => createGameSettingsStore(throwingStorage).setPieceSkin('animated'));
 });
