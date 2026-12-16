@@ -5,7 +5,6 @@
     "": {
       "name": "wizard-chess-aistudio-applet",
       "dependencies": {
-        "@dgreenheck/three-pinata": "2.0.1",
         "@google/genai": "^2.4.0",
         "@vitejs/plugin-react": "^6.1.1",
         "react": "^19.0.1",
@@ -24,8 +23,6 @@
     },
   },
   "packages": {
-    "@dgreenheck/three-pinata": ["@dgreenheck/three-pinata@2.0.1", "", { "peerDependencies": { "three": ">=0.158.0" } }, "sha512-1pQU68B5xguxvRryl6nxZBARDqOW+/lXf7Xpz8QZ87awadSpN85mDNChTEdA4fPfJYyrft+thHS6Ooe7E5rdFA=="],
-
     "@google/genai": ["@google/genai@2.32.0", "", { "dependencies": { "google-auth-library": "^10.3.0", "p-retry": "^4.6.2", "protobufjs": "^7.5.4", "ws": "^8.18.0" }, "peerDependencies": { "@modelcontextprotocol/sdk": "^1.25.2" }, "optionalPeers": ["@modelcontextprotocol/sdk"], "hasInstallScript": true }, "sha512-60c79uXpR0a47bmGqDxbXEBuQUalNmwo5mx5kqb91jIW4FoqpsLSt86DeVhRhtH5+s/16Wqxt3sXzFQn2U1OHQ=="],
 
     "@oxc-project/types": ["@oxc-project/types@0.161.0", "", {}, "sha512-9vJdwWhmlmA/bqykS4fdREI7aDvCjoYucXAB8ARsIZWFLx/1NeNXhTPgQab6ZuDp99exJXBlY1mY/oJf7rXYqg=="],

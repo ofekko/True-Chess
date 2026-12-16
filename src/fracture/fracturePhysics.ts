@@ -74,7 +74,7 @@ export const DEFAULT_FRACTURE_TUNING: FractureTuning = {
   holdAfterSettle: 0.8,
   maxLife: 3.4,
   shrinkDuration: 0.5,
-  groundHalfExtent: 1.5,
+  groundHalfExtent: 1.42,
   dropDepth: 0.25,
 };
 
@@ -97,6 +97,10 @@ export interface ChunkState {
   w: Vec3;
   /** Half extents of the chunk's local bounding box (already in world scale). */
   half: Vec3;
+  /** Compact sample of real extreme vertices (world-scaled around chunk center) for exact ground contact. */
+  supportVertices?: Float32Array;
+  /** Persistent chunks (e.g. checkmate King) remain settled on the board instead of shrinking out. */
+  persistent?: boolean;
   age: number;
   restTime: number;
   settled: boolean;
@@ -120,6 +124,8 @@ export interface LaunchInput {
   direction: [number, number];
   /** Chunk size (bounding-box diagonal, m); smaller chunks are thrown faster. */
   size?: number;
+  /** Optional multiplier on launch speed & lift (e.g. gentler collapse for fallen checkmate King). */
+  launchScale?: number;
 }
 
 function wrapAngle(a: number): number {
@@ -170,16 +176,25 @@ export function launchChunk(input: LaunchInput, rng: () => number, tuning: Fract
   ay /= al;
   az /= al;
   const spin = tuning.spinMax * (0.3 + 0.7 * rng()) * (0.5 + 0.5 * falloff);
-  return { v: [ux * speed, lift, uz * speed], w: [ax * spin, ay * spin, az * spin] };
+  const ls = input.launchScale !== undefined ? input.launchScale : 1;
+  return { v: [ux * speed * ls, lift * ls, uz * speed * ls], w: [ax * spin * ls, ay * spin * ls, az * spin * ls] };
 }
 
-export function createChunkState(center: Vec3, half: Vec3, q: Quat, launch: { v: Vec3; w: Vec3 }): ChunkState {
+export function createChunkState(
+  center: Vec3,
+  half: Vec3,
+  q: Quat,
+  launch: { v: Vec3; w: Vec3 },
+  opts?: { supportVertices?: Float32Array; persistent?: boolean }
+): ChunkState {
   return {
     p: [...center],
     v: [...launch.v],
     q: [...q],
     w: [...launch.w],
     half: [...half],
+    supportVertices: opts?.supportVertices,
+    persistent: opts?.persistent,
     age: 0,
     restTime: 0,
     settled: false,
@@ -197,6 +212,23 @@ export function supportHalfHeight(q: Quat, half: Vec3, scale = 1): number {
   const r11 = 1 - 2 * (x * x + z * z);
   const r12 = 2 * (y * z - w * x);
   return (Math.abs(r10) * half[0] + Math.abs(r11) * half[1] + Math.abs(r12) * half[2]) * scale;
+}
+
+/** Exact downward distance from chunk center to its lowest rotated vertex (falls back to OBB if no vertices). */
+export function supportBottomOffset(q: Quat, half: Vec3, supportVertices?: Float32Array, scale = 1): number {
+  if (!supportVertices || supportVertices.length < 3) {
+    return supportHalfHeight(q, half, scale);
+  }
+  const [x, y, z, w] = q;
+  const r10 = 2 * (x * y + w * z);
+  const r11 = 1 - 2 * (x * x + z * z);
+  const r12 = 2 * (y * z - w * x);
+  let minY = Infinity;
+  for (let i = 0; i < supportVertices.length; i += 3) {
+    const vy = r10 * supportVertices[i] + r11 * supportVertices[i + 1] + r12 * supportVertices[i + 2];
+    if (vy < minY) minY = vy;
+  }
+  return Math.max(0, -minY * scale);
 }
 
 function integrateQuat(q: Quat, w: Vec3, dt: number): void {
@@ -252,14 +284,22 @@ export function stepChunk(c: ChunkState, dt: number, groundY: number, obstacles:
       }
     }
 
-    const support = supportHalfHeight(c.q, c.half, c.scale);
+    const support = supportBottomOffset(c.q, c.half, c.supportVertices, c.scale);
     const bottom = c.p[1] - support;
     let onGround = false;
-    // Past the board's edge there is no floor: the chunk drops and shrinks out once it is below the board
+    // Past the board's edge: temporary chunks drop and shrink out; persistent chunks (checkmate King) settle on the altar/floor.
     const overBoard = Math.abs(c.p[0]) <= tuning.groundHalfExtent && Math.abs(c.p[2]) <= tuning.groundHalfExtent;
-    if (!overBoard && c.p[1] < groundY - tuning.dropDepth) c.age = Math.max(c.age, tuning.maxLife);
-    if (overBoard && bottom <= groundY + 1e-4) {
-      c.p[1] += groundY - bottom;
+    const localGroundY = overBoard
+      ? groundY
+      : c.persistent
+      ? Math.abs(c.p[0]) <= 2.2 && Math.abs(c.p[2]) <= 2.1
+        ? 0.72
+        : 0.0
+      : groundY;
+    const hasSurface = overBoard || Boolean(c.persistent);
+    if (!hasSurface && c.p[1] < groundY - tuning.dropDepth) c.age = Math.max(c.age, tuning.maxLife);
+    if (hasSurface && bottom <= localGroundY + 1e-4) {
+      c.p[1] += localGroundY - bottom;
       onGround = true;
       if (c.v[1] < 0) {
         c.v[1] = -c.v[1] * tuning.restitution;
@@ -289,16 +329,22 @@ export function stepChunk(c: ChunkState, dt: number, groundY: number, obstacles:
     c.settledAge += dt;
   }
 
-  const shrinkStart = c.settled ? Math.min(tuning.maxLife, c.age - c.settledAge + tuning.holdAfterSettle) : tuning.maxLife;
-  if (c.age > shrinkStart) {
-    const k = smoothstep01((c.age - shrinkStart) / tuning.shrinkDuration);
-    const prevScale = c.scale;
-    c.scale = 1 - k;
-    // Keep shrinking chunks resting on the board rather than floating above it
-    if (c.settled) c.p[1] -= supportHalfHeight(c.q, c.half, prevScale) - supportHalfHeight(c.q, c.half, c.scale);
-    if (k >= 1) {
-      c.scale = 0;
-      c.done = true;
+  if (!c.persistent) {
+    const shrinkStart = c.settled ? Math.min(tuning.maxLife, c.age - c.settledAge + tuning.holdAfterSettle) : tuning.maxLife;
+    if (c.age > shrinkStart) {
+      const k = smoothstep01((c.age - shrinkStart) / tuning.shrinkDuration);
+      const prevScale = c.scale;
+      c.scale = 1 - k;
+      // Keep shrinking chunks resting on the board rather than floating above it
+      if (c.settled) {
+        c.p[1] -=
+          supportBottomOffset(c.q, c.half, c.supportVertices, prevScale) -
+          supportBottomOffset(c.q, c.half, c.supportVertices, c.scale);
+      }
+      if (k >= 1) {
+        c.scale = 0;
+        c.done = true;
+      }
     }
   }
 }

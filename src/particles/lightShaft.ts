@@ -14,7 +14,10 @@ void main() {
   vUv = uv;
   vec4 wp = modelMatrix * vec4(position, 1.0);
   vec3 n = normalize(mat3(modelMatrix) * normal);
-  vFacing = abs(dot(n, normalize(cameraPosition - wp.xyz)));
+  vec3 toCam = cameraPosition - wp.xyz;
+  float len = length(toCam);
+  vec3 viewDir = len > 1e-5 ? toCam / len : vec3(0.0, 1.0, 0.0);
+  vFacing = abs(dot(n, viewDir));
   gl_Position = projectionMatrix * viewMatrix * wp;
 }
 `;
@@ -33,9 +36,11 @@ float noise(vec2 p) {
 }
 void main() {
   // uv.y: 0 at the board, 1 toward the light. Brightest just above the dust, gone well before the top.
-  float along = smoothstep(0.0, 0.12, vUv.y) * pow(1.0 - vUv.y, 1.6);
-  float across = pow(vFacing, 1.5);
-  float n = noise(vec2(vUv.x * 9.0, vUv.y * 2.5 - uTime * 0.18)) * 0.6 + noise(vec2(vUv.x * 23.0 + uTime * 0.05, vUv.y * 6.0)) * 0.4;
+  float y = clamp(vUv.y, 0.0, 1.0);
+  float facing = clamp(vFacing, 0.0, 1.0);
+  float along = smoothstep(0.0, 0.12, y) * pow(max(1e-4, 1.0 - y), 1.6);
+  float across = pow(max(1e-4, facing), 1.5);
+  float n = noise(vec2(vUv.x * 9.0, y * 2.5 - uTime * 0.18)) * 0.6 + noise(vec2(vUv.x * 23.0 + uTime * 0.05, y * 6.0)) * 0.4;
   float a = uIntensity * along * across * mix(0.45, 1.0, n);
   gl_FragColor = vec4(uColor * a, 1.0);
   #include <tonemapping_fragment>

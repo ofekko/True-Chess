@@ -117,10 +117,17 @@ export function createFractureWorkerRunner(): (FractureRunner & { terminate: () 
 
 export { createInnerMarbleMaterial };
 
+interface PrebuiltChunk {
+  geo: THREE.BufferGeometry;
+  size: Vec3;
+  unitSupportVertices: Float32Array;
+}
+
 interface PendingFracture {
   seed: number;
   state: 'pending' | 'ready' | 'failed';
   result: FractureResult | null;
+  prebuilt: PrebuiltChunk[];
 }
 
 interface LiveChunk {
@@ -128,6 +135,51 @@ interface LiveChunk {
   state: ChunkState;
   baseScale: number;
   spawnOrder: number;
+  persistent: boolean;
+}
+
+const SUPPORT_DIRS: ReadonlyArray<[number, number, number]> = (() => {
+  const dirs: [number, number, number][] = [];
+  for (let x = -1; x <= 1; x++) {
+    for (let y = -1; y <= 1; y++) {
+      for (let z = -1; z <= 1; z++) {
+        if (x === 0 && y === 0 && z === 0) continue;
+        const l = Math.hypot(x, y, z);
+        dirs.push([x / l, y / l, z / l]);
+      }
+    }
+  }
+  return dirs;
+})();
+
+function extractSupportVertices(positions: Float32Array, scale: number): Float32Array {
+  const vCount = positions.length / 3;
+  if (vCount <= 26) {
+    const out = new Float32Array(positions.length);
+    for (let i = 0; i < positions.length; i++) out[i] = positions[i] * scale;
+    return out;
+  }
+  const bestIndices = new Set<number>();
+  for (const [dx, dy, dz] of SUPPORT_DIRS) {
+    let bestDot = -Infinity;
+    let bestIdx = 0;
+    for (let i = 0; i < positions.length; i += 3) {
+      const d = positions[i] * dx + positions[i + 1] * dy + positions[i + 2] * dz;
+      if (d > bestDot) {
+        bestDot = d;
+        bestIdx = i;
+      }
+    }
+    bestIndices.add(bestIdx);
+  }
+  const out = new Float32Array(bestIndices.size * 3);
+  let k = 0;
+  for (const idx of bestIndices) {
+    out[k++] = positions[idx] * scale;
+    out[k++] = positions[idx + 1] * scale;
+    out[k++] = positions[idx + 2] * scale;
+  }
+  return out;
 }
 
 export interface TriggerInput {
@@ -138,6 +190,10 @@ export interface TriggerInput {
   impactWorld: Vec3;
   /** Horizontal hit direction (attacker -> captured). */
   direction: [number, number];
+  /** If true, chunks settle permanently until clear()/clearPersistent() is called (used for checkmate King). */
+  persistent?: boolean;
+  /** Optional launch speed multiplier (e.g. gentler collapse for checkmate King). */
+  launchScale?: number;
 }
 
 export interface FractureSystemOptions {
@@ -192,7 +248,7 @@ export class MarbleFractureSystem {
     if (!this.enabled || !this.runner) return 0;
     const handle = this.nextHandle++;
     const s = seed ?? Math.floor(this.random() * 2147483646) + 1;
-    const entry: PendingFracture = { seed: s, state: 'pending', result: null };
+    const entry: PendingFracture = { seed: s, state: 'pending', result: null, prebuilt: [] };
     this.pending.set(handle, entry);
     const req: FractureRequest = {
       id: handle,
@@ -218,12 +274,64 @@ export class MarbleFractureSystem {
     return handle;
   }
 
+  isPending(handle: number): boolean {
+    return this.pending.get(handle)?.state === 'pending';
+  }
+
   isReady(handle: number): boolean {
     return this.pending.get(handle)?.state === 'ready';
   }
 
   cancel(handle: number): void {
+    const entry = this.pending.get(handle);
+    if (entry) this.disposePendingEntry(entry);
     this.pending.delete(handle);
+  }
+
+  /**
+   * Incrementally prebuilds chunk BufferGeometries & support vertices once the worker completes
+   * so trigger() on the capture blow frame incurs near-zero CPU allocation/VBO construction cost.
+   */
+  prebuildStep(handle: number, maxChunks = 4): boolean {
+    const entry = this.pending.get(handle);
+    if (!entry || entry.state !== 'ready' || !entry.result || this.disposed) return false;
+    const targetCount = Math.min(this.maxActive, entry.result.chunks.length);
+    if (entry.prebuilt.length >= targetCount) return true;
+    const limit = Math.min(targetCount, entry.prebuilt.length + Math.max(1, maxChunks));
+    const size = new THREE.Vector3();
+    while (entry.prebuilt.length < limit) {
+      const c = entry.result.chunks[entry.prebuilt.length];
+      entry.prebuilt.push(this.buildPrebuiltChunk(c, size));
+    }
+    return entry.prebuilt.length >= targetCount;
+  }
+
+  /** Pre-compiles interior marble shaders against the scene at startup to avoid first-capture stalls. */
+  warmUp(renderer: THREE.WebGLRenderer, camera: THREE.Camera, outerMaterials: readonly THREE.Material[]): void {
+    if (this.disposed || outerMaterials.length === 0) return;
+    const geo = new THREE.BufferGeometry();
+    const zero3 = new Float32Array(9);
+    const up3 = new Float32Array([0, 1, 0, 0, 1, 0, 0, 1, 0]);
+    const uv2 = new Float32Array(6);
+    geo.setAttribute('position', new THREE.BufferAttribute(zero3, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(up3, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv2, 2));
+    geo.setAttribute(MARBLE_POS_ATTRIBUTE, new THREE.BufferAttribute(zero3, 3));
+    geo.setIndex([0, 1, 2]);
+    geo.addGroup(0, 3, 0);
+    geo.addGroup(0, 3, 1);
+    const outer = outerMaterials[0];
+    for (const color of ['w', 'b'] as const) {
+      const mesh = new THREE.Mesh(geo, [outer, this.innerMaterials[color]]);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      try {
+        renderer.compile(mesh, camera, this.scene as THREE.Scene);
+      } catch {
+        // Ignore in headless/non-WebGL environments
+      }
+    }
+    geo.dispose();
   }
 
   /**
@@ -234,6 +342,7 @@ export class MarbleFractureSystem {
     const entry = this.pending.get(handle);
     this.pending.delete(handle);
     if (!entry || entry.state !== 'ready' || !entry.result || this.disposed) {
+      if (entry) this.disposePendingEntry(entry);
       this.stats.fallbacks++;
       return false;
     }
@@ -243,8 +352,11 @@ export class MarbleFractureSystem {
     this.stats.lastFractureMs = result.ms;
     this.stats.maxFractureMs = Math.max(this.stats.maxFractureMs, result.ms);
 
-    // Never let the live chunk count grow: retire the oldest chunks first
-    const overflow = this.chunks.length + result.chunks.length - this.maxActive;
+    const persistent = Boolean(input.persistent);
+    // Keep persistent chunks untouched and evict only oldest temporary capture chunks when capping total count
+    const persistentCount = this.chunks.reduce((acc, c) => acc + (c.persistent ? 1 : 0), 0);
+    const effectiveCap = Math.max(this.maxActive, persistentCount + (persistent ? result.chunks.length : 0));
+    const overflow = this.chunks.length + result.chunks.length - effectiveCap;
     if (overflow > 0) this.removeOldest(overflow);
 
     const framePos = new THREE.Vector3();
@@ -255,21 +367,12 @@ export class MarbleFractureSystem {
     const rng = createSeededRng(entry.seed ^ 0x9e3779b9);
     const materials = [input.outerMaterial, this.innerMaterials[input.color === 'b' ? 'b' : 'w']];
     const center = new THREE.Vector3();
-    const size = new THREE.Vector3();
+    const sizeTmp = new THREE.Vector3();
     const chunks = result.chunks.slice(0, this.maxActive);
-    for (const c of chunks) {
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', new THREE.BufferAttribute(c.positions, 3));
-      geo.setAttribute('normal', new THREE.BufferAttribute(c.normals, 3));
-      geo.setAttribute('uv', new THREE.BufferAttribute(c.uvs, 2));
-      geo.setAttribute(MARBLE_POS_ATTRIBUTE, new THREE.BufferAttribute(marblePositions(c.positions, c.center), 3));
-      geo.setIndex(new THREE.BufferAttribute(c.index, 1));
-      geo.addGroup(0, c.outerIndexCount, 0);
-      geo.addGroup(c.outerIndexCount, c.index.length - c.outerIndexCount, 1);
-      geo.computeBoundingBox();
-      geo.computeBoundingSphere();
-      geo.boundingBox!.getSize(size);
-      const mesh = new THREE.Mesh(geo, materials);
+    for (let idx = 0; idx < chunks.length; idx++) {
+      const c = chunks[idx];
+      const pre = entry.prebuilt[idx] ?? this.buildPrebuiltChunk(c, sizeTmp);
+      const mesh = new THREE.Mesh(pre.geo, materials);
       mesh.name = 'marbleFractureChunk';
       mesh.castShadow = true;
       mesh.receiveShadow = true;
@@ -278,16 +381,36 @@ export class MarbleFractureSystem {
       mesh.quaternion.copy(frameQuat);
       mesh.scale.setScalar(s);
       const p: Vec3 = [center.x, center.y, center.z];
-      const launch = launchChunk({ center: p, impact: input.impactWorld, direction: input.direction, size: size.length() * s }, rng, this.tuning);
+      const diagLen = Math.hypot(pre.size[0], pre.size[1], pre.size[2]);
+      const launch = launchChunk(
+        {
+          center: p,
+          impact: input.impactWorld,
+          direction: input.direction,
+          size: diagLen * s,
+          launchScale: input.launchScale,
+        },
+        rng,
+        this.tuning
+      );
+      const supportVertices = new Float32Array(pre.unitSupportVertices.length);
+      for (let vi = 0; vi < pre.unitSupportVertices.length; vi++) {
+        supportVertices[vi] = pre.unitSupportVertices[vi] * s;
+      }
       const state = createChunkState(
         p,
-        [size.x * 0.5 * s, size.y * 0.5 * s, size.z * 0.5 * s],
+        [pre.size[0] * 0.5 * s, pre.size[1] * 0.5 * s, pre.size[2] * 0.5 * s],
         [frameQuat.x, frameQuat.y, frameQuat.z, frameQuat.w],
-        launch
+        launch,
+        { supportVertices, persistent }
       );
       this.scene.add(mesh);
-      this.chunks.push({ mesh, state, baseScale: s, spawnOrder: this.spawnCounter++ });
+      this.chunks.push({ mesh, state, baseScale: s, spawnOrder: this.spawnCounter++, persistent });
     }
+    for (let i = chunks.length; i < entry.prebuilt.length; i++) {
+      entry.prebuilt[i].geo.dispose();
+    }
+    entry.prebuilt.length = 0;
     this.stats.peakActive = Math.max(this.stats.peakActive, this.chunks.length);
     if (typeof performance !== 'undefined') {
       this.stats.lastSpawnMs = performance.now() - spawnStart;
@@ -326,10 +449,21 @@ export class MarbleFractureSystem {
     return this.chunks.map((c) => ({ p: [...c.state.p] as Vec3, scale: c.state.scale, settled: c.state.settled }));
   }
 
+  /** Removes persistent chunks (checkmate King replay/reset) while leaving unrelated chunks intact. */
+  clearPersistent(): void {
+    for (let i = this.chunks.length - 1; i >= 0; i--) {
+      if (this.chunks[i].persistent) {
+        this.disposeChunk(this.chunks[i]);
+        this.chunks.splice(i, 1);
+      }
+    }
+  }
+
   /** Removes every live chunk and forgets pending fractures (undo/reset/new game). */
   clear(): void {
     for (const c of this.chunks) this.disposeChunk(c);
     this.chunks.length = 0;
+    for (const entry of this.pending.values()) this.disposePendingEntry(entry);
     this.pending.clear();
     this.sim.reset();
   }
@@ -341,10 +475,42 @@ export class MarbleFractureSystem {
     this.disposed = true;
   }
 
+  private buildPrebuiltChunk(c: FractureResult['chunks'][number], sizeTmp: THREE.Vector3): PrebuiltChunk {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.BufferAttribute(c.positions, 3));
+    geo.setAttribute('normal', new THREE.BufferAttribute(c.normals, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(c.uvs, 2));
+    geo.setAttribute(MARBLE_POS_ATTRIBUTE, new THREE.BufferAttribute(marblePositions(c.positions, c.center), 3));
+    geo.setIndex(new THREE.BufferAttribute(c.index, 1));
+    geo.addGroup(0, c.outerIndexCount, 0);
+    geo.addGroup(c.outerIndexCount, c.index.length - c.outerIndexCount, 1);
+    geo.computeBoundingBox();
+    geo.computeBoundingSphere();
+    geo.boundingBox!.getSize(sizeTmp);
+    return {
+      geo,
+      size: [sizeTmp.x, sizeTmp.y, sizeTmp.z],
+      unitSupportVertices: extractSupportVertices(c.positions, 1),
+    };
+  }
+
+  private disposePendingEntry(entry: PendingFracture): void {
+    for (const pre of entry.prebuilt) pre.geo.dispose();
+    entry.prebuilt.length = 0;
+  }
+
   private removeOldest(n: number): void {
     this.chunks.sort((a, b) => a.spawnOrder - b.spawnOrder);
-    const removed = this.chunks.splice(0, Math.min(n, this.chunks.length));
-    for (const c of removed) this.disposeChunk(c);
+    let left = n;
+    for (let i = 0; i < this.chunks.length && left > 0; ) {
+      if (this.chunks[i].persistent) {
+        i++;
+        continue;
+      }
+      this.disposeChunk(this.chunks[i]);
+      this.chunks.splice(i, 1);
+      left--;
+    }
   }
 
   private disposeChunk(c: LiveChunk): void {

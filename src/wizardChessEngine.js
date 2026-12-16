@@ -144,7 +144,12 @@ export function initWizardChess() {
         : CATHEDRAL_LIGHTING_PALETTE.envIntensityGpu;
     }
 
-    const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.10, 65);
+    const BASE_CAMERA_FOV = 40;
+    const MIN_ZOOM_FOV = 12;
+    const MAX_ZOOM_FOV = 65;
+    let userZoomFov = BASE_CAMERA_FOV;
+
+    const camera = new THREE.PerspectiveCamera(BASE_CAMERA_FOV, window.innerWidth / window.innerHeight, 0.10, 65);
     camera.position.set(0, 2.22, 2.72);
     const renderPipeline = createCinematicRenderPipeline(renderer, scene, camera, isSoftwareGl);
     // Set once the particle layer exists: its soft-particle depth pre-pass runs before every frame render
@@ -1470,6 +1475,19 @@ export function initWizardChess() {
         bumpProgress('Loaded marble');
       }
 
+      // Pre-compile particle, soft-depth, light-shaft, and interior-marble shaders once at load time
+      // so the first cinematic capture never stalls on GPU program compilation or atlas decode.
+      try {
+        worldFx.warmUp(renderer, camera);
+        const warmOuterMats = marblePieceMats
+          ? [marblePieceMats.w, marblePieceMats.b]
+          : [whitePieceMat, blackPieceMat];
+        marbleFracture.warmUp(renderer, camera, warmOuterMats);
+      } catch (err) {
+        console.warn('Shader warm-up warning:', err);
+      }
+      scheduleFractureSourceWarmup();
+
       document.getElementById('loading-overlay')?.classList.add('hidden');
     }
 
@@ -1882,6 +1900,7 @@ export function initWizardChess() {
     let moveHistory = [];
     let preMoveHighlightTask = null;
     let kingFallTween = null;
+    let activeKingFractureHandle = 0;
     let checkmateState = {
       active: false,
       bannerVisible: false,
@@ -1979,7 +1998,20 @@ export function initWizardChess() {
       }
     }
 
+    function clearShatterDebris(onlyPersistent = false) {
+      for (let i = shatterDebris.length - 1; i >= 0; i--) {
+        const d = shatterDebris[i];
+        if (onlyPersistent && !d.persistent) continue;
+        if (d.mesh) scene.remove(d.mesh);
+        shatterDebris.splice(i, 1);
+      }
+    }
+
     function cancelKingFallTween() {
+      if (activeKingFractureHandle) {
+        marbleFracture.cancel(activeKingFractureHandle);
+        activeKingFractureHandle = 0;
+      }
       if (!kingFallTween) return;
       const i = activeMoveTweens.indexOf(kingFallTween);
       if (i >= 0) activeMoveTweens.splice(i, 1);
@@ -2026,8 +2058,9 @@ export function initWizardChess() {
         activeDuelSavedCam = null;
       }
       duelCameraActive = false;
-      if (Math.abs(camera.fov - 40) > 1e-4) {
-        camera.fov = 40;
+      userZoomFov = BASE_CAMERA_FOV;
+      if (Math.abs(camera.fov - BASE_CAMERA_FOV) > 1e-4) {
+        camera.fov = BASE_CAMERA_FOV;
         camera.updateProjectionMatrix();
       }
       orbitControls.enabled = true;
@@ -2085,14 +2118,19 @@ export function initWizardChess() {
       preMoveHighlightTask = null;
       activeMoveTweens.length = 0;
       clearCheckmateSequence();
+      clearShatterDebris(false);
+      marbleFracture.clear();
+      impactFlashLight.intensity = 0;
+      impactFlashLight.visible = true;
       if (activeDuelSavedCam) {
         camera.position.copy(activeDuelSavedCam.pos);
         orbitControls.target.copy(activeDuelSavedCam.target);
         activeDuelSavedCam = null;
       }
       duelCameraActive = false;
-      if (Math.abs(camera.fov - 40) > 1e-4) {
-        camera.fov = 40;
+      userZoomFov = BASE_CAMERA_FOV;
+      if (Math.abs(camera.fov - BASE_CAMERA_FOV) > 1e-4) {
+        camera.fov = BASE_CAMERA_FOV;
         camera.updateProjectionMatrix();
       }
       orbitControls.enabled = true;
@@ -2405,12 +2443,11 @@ export function initWizardChess() {
       }
     }
 
-    // Geometric fracture runs only for the static Marble skin with animations on and no reduced-motion preference
+    // Geometric fracture runs for the static Marble skin (even when piece animations are disabled) unless reduced-motion is active
     function captureFractureAllowed(captured) {
       return (
         marbleFracture.enabled &&
         activePieceSkin === 'marble' &&
-        !gameSettings.get().disablePieceAnimations &&
         !prefersReducedMotion() &&
         Boolean(captured && captured.mesh && marblePieceTemplates[captured.type])
       );
@@ -2420,13 +2457,41 @@ export function initWizardChess() {
       if (!(type in fractureSourceByType)) {
         let src = null;
         try {
-          src = buildFractureSource(marblePieceTemplates[type].scene);
+          if (marblePieceTemplates[type]) {
+            src = buildFractureSource(marblePieceTemplates[type].scene);
+          }
         } catch (err) {
           console.warn('Marble fracture source build failed:', err);
         }
         fractureSourceByType[type] = src;
       }
       return fractureSourceByType[type];
+    }
+
+    // Bake fracture sources lazily one piece type per idle frame so first captures never stall on mesh welding
+    function scheduleFractureSourceWarmup() {
+      if (!marbleFracture.enabled || typeof window === 'undefined') return;
+      const queue = PIECE_TYPES.filter((t) => marblePieceTemplates[t] && !(t in fractureSourceByType));
+      if (queue.length === 0) return;
+      const step = () => {
+        if (queue.length === 0) return;
+        if (!isAnimatingMove && !checkmateState.active) {
+          const type = queue.shift();
+          if (type) getFractureSource(type);
+        }
+        if (queue.length > 0) {
+          if (typeof window.requestIdleCallback === 'function') {
+            window.requestIdleCallback(step, { timeout: 200 });
+          } else {
+            setTimeout(step, 40);
+          }
+        }
+      };
+      if (typeof window.requestIdleCallback === 'function') {
+        window.requestIdleCallback(step, { timeout: 200 });
+      } else {
+        setTimeout(step, 40);
+      }
     }
 
     // Starts the Voronoi fracture in the worker when a capture move begins, seeded denser on the side the attacker comes from.
@@ -2511,7 +2576,7 @@ export function initWizardChess() {
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const p = boardState[r][c];
-          if (p && p.mesh && p.mesh.parent) {
+          if (p && p.mesh && p.mesh.parent && p.mesh.visible) {
             fractureObstacles.push({
               x: p.mesh.position.x,
               z: p.mesh.position.z,
@@ -3012,7 +3077,8 @@ export function initWizardChess() {
         });
         duelCameraActive = takeDuelCam;
         if (takeDuelCam) {
-          // Free-cam keyboard flight is suspended for the duel; drop its momentum so it cannot drift afterwards
+          // Free-cam flight and any active preset transition yield cleanly to the duel camera
+          activeCamTransition = null;
           keyMoveVelocity.set(0, 0, 0);
           keyRotVelocity.yaw = 0;
           keyRotVelocity.pitch = 0;
@@ -3132,8 +3198,8 @@ export function initWizardChess() {
           if (duelCameraActive) {
             camera.position.copy(savedCamPos);
             orbitControls.target.copy(savedTarget);
-            if (Math.abs(camera.fov - 40) > 1e-4) {
-              camera.fov = 40;
+            if (Math.abs(camera.fov - userZoomFov) > 1e-4) {
+              camera.fov = userZoomFov;
               camera.updateProjectionMatrix();
             }
             orbitControls.update();
@@ -3195,15 +3261,26 @@ export function initWizardChess() {
       function stepMoveFrame(dt) {
         rawElapsed += dt;
         lastStepDt = dt;
+        if (isCapture && fractureHandle && !shatterTriggered) {
+          marbleFracture.prebuildStep(fractureHandle, 3);
+        }
         // Turn toward the target first (turnLead), then travel. With animations off the move resolves
         // on its next frame, live; game state still changes only in finishMove().
         elapsed = resolveMoveElapsed(rawElapsed, turnLead, totalDuration, animsNow || duelCapture);
 
         if (!duelCapture) {
-          const u = Math.min(1, elapsed / totalDuration);
+          // With animations off, wait briefly (max 0.35s) if the Voronoi capture worker is still finishing so we never fall back to old shards
+          const waitCaptureFracture =
+            !animsNow &&
+            isCapture &&
+            !shatterTriggered &&
+            fractureHandle &&
+            marbleFracture.isPending(fractureHandle) &&
+            rawElapsed < 0.35;
+          const u = waitCaptureFracture ? 0 : Math.min(1, elapsed / totalDuration);
           applyConcreteTrajectory(u, startPos, endPos);
           // Non-cinematic capture: the defender shatters on footprint contact (or on arrival)
-          if (isCapture && !shatterTriggered && captured && captured.mesh) {
+          if (isCapture && !waitCaptureFracture && !shatterTriggered && captured && captured.mesh) {
             const toEnd = Math.hypot(piece.mesh.position.x - endPos.x, piece.mesh.position.z - endPos.z);
             if (u >= 1 || toEnd < CAPTURE_CONTACT_DIST) {
               shatterTriggered = true;
@@ -3214,9 +3291,10 @@ export function initWizardChess() {
           }
           if (isCastling && castleRook && castleRook.mesh) {
             const rEase = animsNow ? smootherStep(u) : 1;
+            const rLift = animsNow ? Math.sin(u * Math.PI) * 0.05 : 0;
             castleRook.mesh.position.set(
               castleRookStartPos.x + (castleRookEndPos.x - castleRookStartPos.x) * rEase,
-              BOARD_SURFACE_Y + Math.sin(u * Math.PI) * 0.05,
+              BOARD_SURFACE_Y + rLift,
               castleRookStartPos.z + (castleRookEndPos.z - castleRookStartPos.z) * rEase
             );
           }
@@ -3395,7 +3473,7 @@ export function initWizardChess() {
         }
 
         if (duelCameraActive) {
-          const nextFov = computeCaptureDuelFov(40, true, phaseName, phaseProgress);
+          const nextFov = computeCaptureDuelFov(userZoomFov, true, phaseName, phaseProgress);
           if (Math.abs(camera.fov - nextFov) > 1e-4) {
             camera.fov = nextFov;
             camera.updateProjectionMatrix();
@@ -3521,8 +3599,10 @@ export function initWizardChess() {
       T.up.set(0, 1, 0).applyQuaternion(root.quaternion);
       T.fwd.set(0, 0, 1).applyQuaternion(root.quaternion);
       const heading = Math.atan2(T.fwd.x, T.fwd.z);
-      // Disabled, or a root that is not upright (toppled checkmate king): show the logical pose exactly
-      if (!enabled || T.up.y < 0.9999 || !root.parent) {
+      // Disabled, or a root that is not upright (or toppling checkmate king): show the logical pose exactly
+      const isDefeatedCheckmateKing =
+        checkmateState.active && piece.type === 'king' && piece.color === checkmateState.defeatedColor;
+      if (!enabled || T.up.y < 0.9999 || !root.parent || isDefeatedCheckmateKing) {
         m.reset(root.position.x, root.position.z, heading);
         pivot.position.set(0, 0, 0);
         pivot.quaternion.identity();
@@ -4321,7 +4401,67 @@ export function initWizardChess() {
         let plyElapsed = 0;
         const plyDuration = 0.46;
 
+        function completeReversePly() {
+          boardState[mv.toR][mv.toC] = restoredCaptured;
+          boardState[mv.fromR][mv.fromC] = playedPiece;
+          playedPiece.r = mv.fromR;
+          playedPiece.c = mv.fromC;
+          playedPiece.hasMoved = Boolean(mv.prevPieceHasMoved);
+          playedPiece.mesh.position.copy(startWorld);
+          setUprightHeading(playedPiece.mesh, restHeadingForColor(playedPiece.color));
+          playPieceClip(playedPiece, 'Idle', true, 0.14);
+
+          if (revRook && revRook.mesh && rookToWorld) {
+            boardState[mv.fromR][mv.castleRookToC] = null;
+            boardState[mv.fromR][mv.castleRookFromC] = revRook;
+            revRook.r = mv.fromR;
+            revRook.c = mv.castleRookFromC;
+            revRook.hasMoved = Boolean(mv.prevRookHasMoved);
+            revRook.mesh.position.copy(rookToWorld);
+            setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
+            playPieceClip(revRook, 'Idle', true, 0.14);
+          }
+
+          if (restoredCaptured && restoredCaptured.mesh && capTargetScale) {
+            restoredCaptured.mesh.scale.copy(capTargetScale);
+            restoredCaptured.mesh.position.y = BOARD_SURFACE_Y;
+            playPieceClip(restoredCaptured, 'Idle', true, 0.14);
+          }
+
+          currentTurn = mv.prevTurn;
+          capturedByWhite = mv.prevCapturedByWhite;
+          capturedByBlack = mv.prevCapturedByBlack;
+          gameOver = Boolean(mv.prevGameOver);
+          if (typeof entry.snapshot?.scriptCursor === 'number') {
+            scriptCursor = entry.snapshot.scriptCursor;
+          }
+          if (typeof entry.snapshot?.scriptedGameActive === 'boolean') {
+            scriptedGameActive = entry.snapshot.scriptedGameActive;
+          }
+          if (typeof entry.snapshot?.scriptDeviated === 'boolean') {
+            scriptDeviated = entry.snapshot.scriptDeviated;
+          }
+
+          renderer.shadowMap.needsUpdate = true;
+
+          if (plyIndex + 1 < entries.length) {
+            startReversePlyAnimation(entries, plyIndex + 1);
+          } else {
+            isAnimatingMove = false;
+            updateTurnUI();
+          }
+        }
+
+        if (gameSettings.get().disablePieceAnimations) {
+          completeReversePly();
+          return;
+        }
+
         activeMoveTweens.push((dt) => {
+          if (gameSettings.get().disablePieceAnimations) {
+            completeReversePly();
+            return true;
+          }
           plyElapsed += dt;
           const u = Math.min(1, plyElapsed / plyDuration);
           const ease = easeInOutCubic(u);
@@ -4344,54 +4484,7 @@ export function initWizardChess() {
           }
 
           if (u >= 1) {
-            boardState[mv.toR][mv.toC] = restoredCaptured;
-            boardState[mv.fromR][mv.fromC] = playedPiece;
-            playedPiece.r = mv.fromR;
-            playedPiece.c = mv.fromC;
-            playedPiece.hasMoved = Boolean(mv.prevPieceHasMoved);
-            playedPiece.mesh.position.copy(startWorld);
-            setUprightHeading(playedPiece.mesh, restHeadingForColor(playedPiece.color));
-            playPieceClip(playedPiece, 'Idle', true, 0.14);
-
-            if (revRook && revRook.mesh && rookToWorld) {
-              boardState[mv.fromR][mv.castleRookToC] = null;
-              boardState[mv.fromR][mv.castleRookFromC] = revRook;
-              revRook.r = mv.fromR;
-              revRook.c = mv.castleRookFromC;
-              revRook.hasMoved = Boolean(mv.prevRookHasMoved);
-              revRook.mesh.position.copy(rookToWorld);
-              setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
-              playPieceClip(revRook, 'Idle', true, 0.14);
-            }
-
-            if (restoredCaptured && restoredCaptured.mesh && capTargetScale) {
-              restoredCaptured.mesh.scale.copy(capTargetScale);
-              restoredCaptured.mesh.position.y = BOARD_SURFACE_Y;
-              playPieceClip(restoredCaptured, 'Idle', true, 0.14);
-            }
-
-            currentTurn = mv.prevTurn;
-            capturedByWhite = mv.prevCapturedByWhite;
-            capturedByBlack = mv.prevCapturedByBlack;
-            gameOver = Boolean(mv.prevGameOver);
-            if (typeof entry.snapshot?.scriptCursor === 'number') {
-              scriptCursor = entry.snapshot.scriptCursor;
-            }
-            if (typeof entry.snapshot?.scriptedGameActive === 'boolean') {
-              scriptedGameActive = entry.snapshot.scriptedGameActive;
-            }
-            if (typeof entry.snapshot?.scriptDeviated === 'boolean') {
-              scriptDeviated = entry.snapshot.scriptDeviated;
-            }
-
-            renderer.shadowMap.needsUpdate = true;
-
-            if (plyIndex + 1 < entries.length) {
-              startReversePlyAnimation(entries, plyIndex + 1);
-            } else {
-              isAnimatingMove = false;
-              updateTurnUI();
-            }
+            completeReversePly();
             return true;
           }
           return false;
@@ -4403,10 +4496,7 @@ export function initWizardChess() {
         const meta = activeForwardMoveMeta;
         activeForwardMoveMeta = null;
         activeMoveTweens.length = 0;
-        for (const d of shatterDebris) {
-          if (d.mesh) scene.remove(d.mesh);
-        }
-        shatterDebris.length = 0;
+        clearShatterDebris(false);
         marbleFracture.clear();
         impactFlashLight.intensity = 0;
         if (activeDuelSavedCam) {
@@ -4415,8 +4505,8 @@ export function initWizardChess() {
           activeDuelSavedCam = null;
         }
         duelCameraActive = false;
-        if (Math.abs(camera.fov - 40) > 1e-4) {
-          camera.fov = 40;
+        if (Math.abs(camera.fov - userZoomFov) > 1e-4) {
+          camera.fov = userZoomFov;
           camera.updateProjectionMatrix();
         }
         orbitControls.enabled = true;
@@ -4474,10 +4564,50 @@ export function initWizardChess() {
           playPieceClip(revRook, 'Move', true, 0.08);
         }
 
+        function completeMidMoveRevert() {
+          if (revPiece && revPiece.mesh) {
+            revPiece.mesh.position.copy(toVec);
+            setUprightHeading(revPiece.mesh, restHeadingForColor(revPiece.color));
+            revPiece.hasMoved = meta.prevPieceHasMoved;
+            playPieceClip(revPiece, 'Idle', true, 0.14);
+          }
+          if (revRook && revRook.mesh && rookToVec) {
+            revRook.mesh.position.copy(rookToVec);
+            setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
+            revRook.hasMoved = meta.prevRookHasMoved;
+            playPieceClip(revRook, 'Idle', true, 0.14);
+          }
+          if (restoredCap && restoredCap.mesh && capTargetScale) {
+            restoredCap.mesh.scale.copy(capTargetScale);
+            restoredCap.mesh.position.y = BOARD_SURFACE_Y;
+            playPieceClip(restoredCap, 'Idle', true, 0.14);
+          }
+          currentTurn = meta.prevTurn;
+          capturedByWhite = meta.prevCapturedByWhite;
+          capturedByBlack = meta.prevCapturedByBlack;
+          gameOver = meta.prevGameOver;
+          renderer.shadowMap.needsUpdate = true;
+          if (chainedPlayerEntries.length > 0) {
+            startReversePlyAnimation(chainedPlayerEntries, 0);
+          } else {
+            isAnimatingMove = false;
+            updateTurnUI();
+          }
+        }
+
         isAnimatingMove = true;
+        if (gameSettings.get().disablePieceAnimations) {
+          completeMidMoveRevert();
+          return true;
+        }
+
         let elapsedRev = 0;
         const revDur = 0.42;
         activeMoveTweens.push((dt) => {
+          if (gameSettings.get().disablePieceAnimations) {
+            completeMidMoveRevert();
+            return true;
+          }
           elapsedRev += dt;
           const u = Math.min(1, elapsedRev / revDur);
           const ease = easeInOutCubic(u);
@@ -4498,34 +4628,7 @@ export function initWizardChess() {
             restoredCap.mesh.position.y = BOARD_SURFACE_Y - 0.05 * (1 - cEase);
           }
           if (u >= 1) {
-            if (revPiece && revPiece.mesh) {
-              revPiece.mesh.position.copy(toVec);
-              setUprightHeading(revPiece.mesh, restHeadingForColor(revPiece.color));
-              revPiece.hasMoved = meta.prevPieceHasMoved;
-              playPieceClip(revPiece, 'Idle', true, 0.14);
-            }
-            if (revRook && revRook.mesh && rookToVec) {
-              revRook.mesh.position.copy(rookToVec);
-              setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
-              revRook.hasMoved = meta.prevRookHasMoved;
-              playPieceClip(revRook, 'Idle', true, 0.14);
-            }
-            if (restoredCap && restoredCap.mesh && capTargetScale) {
-              restoredCap.mesh.scale.copy(capTargetScale);
-              restoredCap.mesh.position.y = BOARD_SURFACE_Y;
-              playPieceClip(restoredCap, 'Idle', true, 0.14);
-            }
-            currentTurn = meta.prevTurn;
-            capturedByWhite = meta.prevCapturedByWhite;
-            capturedByBlack = meta.prevCapturedByBlack;
-            gameOver = meta.prevGameOver;
-            renderer.shadowMap.needsUpdate = true;
-            if (chainedPlayerEntries.length > 0) {
-              startReversePlyAnimation(chainedPlayerEntries, 0);
-            } else {
-              isAnimatingMove = false;
-              updateTurnUI();
-            }
+            completeMidMoveRevert();
             return true;
           }
           return false;
@@ -4560,16 +4663,18 @@ export function initWizardChess() {
         return false;
       }
 
-      // If reverting out of checkmate, clear only the checkmate banner & stand up the defeated king without rebuilding untouched pieces
+      // If reverting out of checkmate, clear banner + persistent king fracture and restore defeated king upright
       if (checkmateState.active) {
         const defeatedColor = checkmateState.defeatedColor;
         clearCheckmateSequence();
+        clearShatterDebris(true);
+        marbleFracture.clearPersistent();
         if (defeatedColor) {
           for (let r = 0; r < 8; r++) {
             for (let c = 0; c < 8; c++) {
               const p = boardState[r][c];
               if (p && p.type === 'king' && p.color === defeatedColor && p.mesh) {
-                // The topple moved the root off its square (rim pivot) and tilted it: restore the exact home pose
+                p.mesh.visible = true;
                 standPieceAtHome(p, r, c);
                 playPieceClip(p, 'Idle', true, 0.12);
               }
@@ -4734,25 +4839,30 @@ export function initWizardChess() {
     // =========================================================================
     // Feature 7: Checkmate Rigged King Fall-Over Animation & Cathedral Overlay
     // =========================================================================
-    function spawnKingFallImpact(worldPos, color) {
+    function spawnKingFallImpact(worldPos, color, options = {}) {
       const mat = pieceMaterialFor(color);
-      for (let i = 0; i < 18; i++) {
-        const sz = 0.015 + Math.random() * 0.028;
-        const geo = new THREE.DodecahedronGeometry(sz, 0);
-        const frag = new THREE.Mesh(geo, mat);
+      const count = options.count || 20;
+      const persistent = Boolean(options.persistent);
+      for (let i = 0; i < count; i++) {
+        const sz = 0.018 + Math.random() * 0.032;
+        const frag = new THREE.Mesh(sharedShardGeo, mat);
+        frag.scale.setScalar(sz);
         frag.position.set(
-          worldPos.x + (Math.random() - 0.5) * 0.14,
-          BOARD_SURFACE_Y + 0.04 + Math.random() * 0.10,
-          worldPos.z + (Math.random() - 0.5) * 0.14
+          worldPos.x + (Math.random() - 0.5) * 0.22,
+          BOARD_SURFACE_Y + sz + Math.random() * 0.12,
+          worldPos.z + (Math.random() - 0.5) * 0.22
         );
         frag.castShadow = true;
+        frag.receiveShadow = true;
         scene.add(frag);
         shatterDebris.push({
           mesh: frag,
+          baseScale: sz,
+          persistent,
           vel: new THREE.Vector3(
-            (Math.random() - 0.5) * 1.45,
-            0.65 + Math.random() * 1.25,
-            (Math.random() - 0.5) * 1.45
+            (Math.random() - 0.5) * 1.15,
+            0.45 + Math.random() * 0.95,
+            (Math.random() - 0.5) * 1.15
           ),
           rotVel: new THREE.Vector3(
             Math.random() * 8,
@@ -4787,8 +4897,36 @@ export function initWizardChess() {
       checkmateState.bannerVisible = true;
     }
 
+    // Samples the outer geometry vertices of a piece relative to its root so tilting physics keep real contact with the board
+    function buildPieceContactSampler(pieceRoot) {
+      pieceRoot.updateMatrixWorld(true);
+      const invRoot = pieceRoot.matrixWorld.clone().invert();
+      const rawVerts = [];
+      const vTmp = new THREE.Vector3();
+      const mTmp = new THREE.Matrix4();
+      pieceRoot.traverse((ch) => {
+        if (!ch.isMesh || !ch.visible || !ch.geometry) return;
+        const pos = ch.geometry.getAttribute('position');
+        if (!pos || pos.count === 0) return;
+        mTmp.multiplyMatrices(invRoot, ch.matrixWorld);
+        const isSkinned = Boolean(ch.isSkinnedMesh && typeof ch.getVertexPosition === 'function');
+        const stride = Math.max(1, Math.floor(pos.count / 260));
+        for (let i = 0; i < pos.count; i += stride) {
+          if (isSkinned) ch.getVertexPosition(i, vTmp);
+          else vTmp.fromBufferAttribute(pos, i);
+          vTmp.applyMatrix4(mTmp);
+          rawVerts.push(vTmp.x, vTmp.y, vTmp.z);
+        }
+      });
+      return new Float32Array(rawVerts);
+    }
+
     function triggerCheckmateSequence(defeatedColor = currentTurn, winnerColor = null) {
       const actualWinner = winnerColor || (defeatedColor === 'w' ? 'b' : 'w');
+
+      cancelKingFallTween();
+      clearShatterDebris(true);
+      marbleFracture.clearPersistent();
 
       // Find the defeated King on the board
       let kingPiece = null;
@@ -4815,6 +4953,19 @@ export function initWizardChess() {
       if (!kingPiece || !kingPiece.mesh) {
         showCheckmateBanner(actualWinner, defeatedColor);
         return false;
+      }
+
+      // Restore visibility & upright home pose first (supports clean Replay King Fall)
+      kingPiece.mesh.visible = true;
+      standPieceAtHome(kingPiece, kingR, kingC);
+      const kingPivotReset = kingPiece.mesh.userData.motionPivot;
+      if (kingPivotReset) {
+        kingPivotReset.position.set(0, 0, 0);
+        kingPivotReset.quaternion.identity();
+      }
+      kingPiece.motionExternal = null;
+      if (kingPiece.motion) {
+        kingPiece.motion.reset(kingPiece.mesh.position.x, kingPiece.mesh.position.z, restHeadingForColor(defeatedColor));
       }
 
       // Find the checkmating attacker piece so the King falls away from the blow or into the clearest open square
@@ -4857,19 +5008,17 @@ export function initWizardChess() {
         const dx = Math.cos(ang);
         const dz = Math.sin(ang);
 
-        // Check where the King's crown (0.50m from base) lands in board coordinates
         const tipWorldX = homePos.x + dx * 0.44;
         const tipWorldZ = homePos.z + dz * 0.44;
         const tipC = Math.round(tipWorldX / BOARD_SQ_SIZE + 3.5);
         const tipR = Math.round(tipWorldZ / BOARD_SQ_SIZE + 3.5);
 
         let score = 0;
-        // Prefer staying inside the 8x8 board surface
         if (tipR >= 0 && tipR < 8 && tipC >= 0 && tipC < 8) {
           score += 40;
           const occ = boardState[tipR]?.[tipC];
           if (!occ) {
-            score += 65; // Open square for the fallen King's body & crown!
+            score += 65;
           } else if (occ !== kingPiece) {
             score -= 50;
           }
@@ -4877,7 +5026,6 @@ export function initWizardChess() {
           score -= 35;
         }
 
-        // Prefer falling away from the attacker's blow or forward-diagonally toward the center
         score += (dx * awayFromAttacker.x + dz * awayFromAttacker.y) * 18;
         score += dz * forwardDirZ * 14;
 
@@ -4917,13 +5065,61 @@ export function initWizardChess() {
       const baseYaw = attackerPos
         ? Math.atan2(attackerPos.x - homePos.x, attackerPos.z - homePos.z)
         : (defeatedColor === 'w' ? Math.PI : 0);
+      setUprightHeading(kingPiece.mesh, baseYaw);
       const qBaseFacing = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), baseYaw);
-      // Right-handed horizontal axis perpendicular to fallDir so +angle pitches the King's crown toward (fallDirX, 0, fallDirZ)
       const tiltAxis = new THREE.Vector3(fallDirZ, 0, -fallDirX).normalize();
       const qTilt = new THREE.Quaternion();
+      const qCombined = new THREE.Quaternion();
+      const kingScale = kingPiece.mesh.scale.x || BOARD_SQ_SIZE;
 
-      // Smoothly frame the checkmate on the board if the user isn't manually flying the camera with WASD
-      if (heldCameraKeys.size === 0) {
+      // Sample actual mesh vertices to compute exact rim pivot radius and resting ground-contact tilt angle
+      const kingSamples = buildPieceContactSampler(kingPiece.mesh);
+      let maxSampleY = 0;
+      for (let i = 1; i < kingSamples.length; i += 3) {
+        if (kingSamples[i] > maxSampleY) maxSampleY = kingSamples[i];
+      }
+      let actualRimRadius = 0.116;
+      if (kingSamples.length >= 3) {
+        let maxProj = 0;
+        const baseThresh = Math.max(0.05, maxSampleY * 0.12);
+        const vTmp = new THREE.Vector3();
+        for (let i = 0; i < kingSamples.length; i += 3) {
+          if (kingSamples[i + 1] > baseThresh) continue;
+          vTmp.set(kingSamples[i], kingSamples[i + 1], kingSamples[i + 2]).applyQuaternion(qBaseFacing).multiplyScalar(kingScale);
+          const proj = vTmp.x * fallDirX + vTmp.z * fallDirZ;
+          if (proj > maxProj) maxProj = proj;
+        }
+        if (maxProj > 0.04) actualRimRadius = maxProj;
+      }
+
+      // Find the exact tilt angle where both base rim AND upper crown/collar rest simultaneously on BOARD_SURFACE_Y
+      let MAX_FALL_RAD = 1.66;
+      if (kingSamples.length >= 3) {
+        const vTmp = new THREE.Vector3();
+        const baseUpperCutoff = maxSampleY * 0.25;
+        const baseLowerCutoff = maxSampleY * 0.10;
+        for (let theta = 1.45; theta <= 1.84; theta += 0.006) {
+          qTilt.setFromAxisAngle(tiltAxis, theta);
+          qCombined.copy(qTilt).multiply(qBaseFacing);
+          let minBase = Infinity;
+          let minUpper = Infinity;
+          for (let i = 0; i < kingSamples.length; i += 3) {
+            const oy = kingSamples[i + 1];
+            vTmp.set(kingSamples[i], oy, kingSamples[i + 2]).applyQuaternion(qCombined);
+            const wy = vTmp.y * kingScale;
+            if (oy <= baseLowerCutoff && wy < minBase) minBase = wy;
+            if (oy >= baseUpperCutoff && wy < minUpper) minUpper = wy;
+          }
+          if (minUpper <= minBase + 0.0015) {
+            MAX_FALL_RAD = theta;
+            break;
+          }
+        }
+      }
+
+      const animsAtStart = !gameSettings.get().disablePieceAnimations;
+      // Smoothly frame the checkmate on the board only when animations are enabled and user isn't flying with WASD
+      if (animsAtStart && heldCameraKeys.size === 0) {
         const camSideX = homePos.x >= 0 ? -1.35 : 1.35;
         const camSideZ = homePos.z + forwardDirZ * 1.45;
         smoothCameraTo(
@@ -4937,8 +5133,18 @@ export function initWizardChess() {
         );
       }
 
-      const RIM_RADIUS = 0.135;    // Pedestal bottom rim radius so the lower edge stays grounded on the board
-      const MAX_FALL_RAD = 1.50;   // 86 degrees: King lies fallen on its side across the board tiles
+      // Only non-animated (static/marble) skins swap to marble Voronoi fracture on checkmate;
+      // the rigged Animated King keeps his sculpted model and settles intact onto the board.
+      const shouldFractureKing = activePieceSkin !== 'animated';
+      const kingFractureSrc =
+        shouldFractureKing && marbleFracture.enabled && !prefersReducedMotion() && marblePieceTemplates['king']
+          ? getFractureSource('king')
+          : null;
+      let kingFractureHandle = kingFractureSrc
+        ? marbleFracture.prepare(kingFractureSrc, [0, 0.9, 0], 0.45)
+        : 0;
+      activeKingFractureHandle = kingFractureHandle;
+
       const tStagger = 0.36;
       const tImpact = 1.12;
       const tTotal = 1.82;
@@ -4946,15 +5152,12 @@ export function initWizardChess() {
       let elapsed = 0;
       let impactTriggered = false;
       let bannerShown = false;
+      let fractureWaitElapsed = 0;
+      let fractured = false;
 
       function applyKingTopplePose(thetaRad, shudderRoll = 0) {
-        const clampedTheta = Math.max(-0.15, Math.min(1.55, thetaRad));
+        const clampedTheta = Math.max(-0.15, Math.min(Math.max(1.85, MAX_FALL_RAD + 0.05), thetaRad));
         checkmateState.kingFallAngleDeg = Number(((clampedTheta * 180) / Math.PI).toFixed(1));
-
-        const px = homePos.x + fallDirX * RIM_RADIUS * (1 - Math.cos(clampedTheta));
-        const py = BOARD_SURFACE_Y + RIM_RADIUS * Math.sin(Math.max(0, clampedTheta));
-        const pz = homePos.z + fallDirZ * RIM_RADIUS * (1 - Math.cos(clampedTheta));
-        kingPiece.mesh.position.set(px, py, pz);
 
         qTilt.setFromAxisAngle(tiltAxis, clampedTheta);
         if (Math.abs(shudderRoll) > 1e-4) {
@@ -4964,11 +5167,96 @@ export function initWizardChess() {
           );
           qTilt.multiply(qShudder);
         }
-        kingPiece.mesh.quaternion.copy(qTilt).multiply(qBaseFacing);
+        qCombined.copy(qTilt).multiply(qBaseFacing);
+        kingPiece.mesh.quaternion.copy(qCombined);
+
+        // Anchor the lowest real mesh vertex strictly onto BOARD_SURFACE_Y so the King never floats or sinks
+        let py = BOARD_SURFACE_Y + actualRimRadius * Math.sin(Math.max(0, clampedTheta));
+        if (kingSamples.length >= 3) {
+          const vTmp = new THREE.Vector3();
+          let minWorldOffY = Infinity;
+          for (let i = 0; i < kingSamples.length; i += 3) {
+            vTmp.set(kingSamples[i], kingSamples[i + 1], kingSamples[i + 2]).applyQuaternion(qCombined);
+            const wy = vTmp.y * kingScale;
+            if (wy < minWorldOffY) minWorldOffY = wy;
+          }
+          if (Number.isFinite(minWorldOffY)) {
+            py = BOARD_SURFACE_Y - minWorldOffY;
+          }
+        }
+        const px = homePos.x + fallDirX * actualRimRadius * (1 - Math.cos(clampedTheta));
+        const pz = homePos.z + fallDirZ * actualRimRadius * (1 - Math.cos(clampedTheta));
+        kingPiece.mesh.position.set(px, py, pz);
+      }
+
+      function shatterFallenKing() {
+        if (fractured || !shouldFractureKing) return;
+        fractured = true;
+        activeKingFractureHandle = 0;
+        const pivot = kingPiece.mesh.userData.motionPivot || kingPiece.mesh;
+        kingPiece.mesh.updateMatrixWorld(true);
+        const fallenMid = new THREE.Vector3(
+          homePos.x + fallDirX * 0.28,
+          BOARD_SURFACE_Y + 0.08,
+          homePos.z + fallDirZ * 0.28
+        );
+
+        let usedVoronoi = false;
+        if (kingFractureHandle) {
+          usedVoronoi = marbleFracture.trigger(kingFractureHandle, {
+            outerMaterial: pieceMaterialFor(defeatedColor),
+            color: defeatedColor,
+            frame: pivot.matrixWorld.clone(),
+            impactWorld: [fallenMid.x, fallenMid.y, fallenMid.z],
+            direction: [fallDirX, fallDirZ],
+            persistent: true,
+            launchScale: 0.34
+          });
+          kingFractureHandle = 0;
+        }
+        if (usedVoronoi) {
+          impactFlashLight.position.set(fallenMid.x, BOARD_SURFACE_Y + 0.42, fallenMid.z);
+          impactFlashLight.intensity = 7.2;
+          worldFx.capture(fallenMid.x, BOARD_SURFACE_Y + 0.14, fallenMid.z, fallDirX, fallDirZ, defeatedColor, true);
+        } else {
+          spawnKingFallImpact(fallenMid, defeatedColor, { count: 24, persistent: true });
+        }
+        kingPiece.mesh.visible = false;
+        checkmateState.phase = 'fallen';
+        renderer.shadowMap.needsUpdate = true;
+        if (!bannerShown) {
+          bannerShown = true;
+          showCheckmateBanner(actualWinner, defeatedColor);
+        }
       }
 
       function stepKingFall(dt) {
         if (!checkmateState.active || !kingPiece.mesh) return true;
+
+        if (kingFractureHandle && shouldFractureKing) {
+          marbleFracture.prebuildStep(kingFractureHandle, 3);
+        }
+
+        if (gameSettings.get().disablePieceAnimations) {
+          // Animations disabled: skip fall choreography; non-animated skins shatter while animated King settles intact
+          applyKingTopplePose(MAX_FALL_RAD, 0);
+          if (!bannerShown) {
+            bannerShown = true;
+            showCheckmateBanner(actualWinner, defeatedColor);
+          }
+          if (!shouldFractureKing) {
+            checkmateState.phase = 'fallen';
+            renderer.shadowMap.needsUpdate = true;
+            return true;
+          }
+          if (kingFractureHandle && marbleFracture.isPending(kingFractureHandle) && fractureWaitElapsed < 0.35) {
+            fractureWaitElapsed += dt;
+            return false;
+          }
+          shatterFallenKing();
+          return true;
+        }
+
         elapsed += dt;
 
         if (!bannerShown && elapsed >= 0.48) {
@@ -4984,29 +5272,39 @@ export function initWizardChess() {
           const initialLean = u * u * 0.12;
           applyKingTopplePose(initialLean, shudder);
         } else if (elapsed <= tImpact) {
-          // Phase 2: Accelerating Gravity Topple around the stone pedestal rim (0.12 rad -> 1.50 rad = 86 deg)
+          // Phase 2: Accelerating Gravity Topple around the stone pedestal rim
           checkmateState.phase = 'topple';
           const u = Math.min(1, (elapsed - tStagger) / (tImpact - tStagger));
           const gravCurve = Math.pow(u, 2.25);
           const theta = 0.12 + (MAX_FALL_RAD - 0.12) * gravCurve;
           applyKingTopplePose(theta, 0);
         } else {
-          // Phase 3: Heavy Stone Impact, Crown Shard Burst & Damped Restitution Bounce
+          // Phase 3: Heavy Stone Impact & Damped Restitution Bounce; static skins shatter on completion
           checkmateState.phase = 'impact';
           if (!impactTriggered) {
             impactTriggered = true;
             const crownImpactPos = new THREE.Vector3(
-              homePos.x + fallDirX * 0.45,
+              homePos.x + fallDirX * 0.42,
               BOARD_SURFACE_Y,
-              homePos.z + fallDirZ * 0.45
+              homePos.z + fallDirZ * 0.42
             );
-            spawnKingFallImpact(crownImpactPos, defeatedColor);
+            if (!shouldFractureKing) {
+              spawnKingFallImpact(crownImpactPos, defeatedColor);
+            } else {
+              impactFlashLight.position.set(crownImpactPos.x, BOARD_SURFACE_Y + 0.35, crownImpactPos.z);
+              impactFlashLight.intensity = 5.5;
+            }
+            worldFx.capture(crownImpactPos.x, BOARD_SURFACE_Y + 0.08, crownImpactPos.z, fallDirX, fallDirZ, defeatedColor, false);
           }
 
-          const uBounce = Math.min(1, (elapsed - tImpact) / (tTotal - tImpact));
-          const bounceAmp = 0.13 * Math.pow(1 - uBounce, 1.85);
-          const theta = MAX_FALL_RAD - Math.abs(Math.sin(uBounce * Math.PI * 2.0)) * bounceAmp;
-          applyKingTopplePose(theta, 0);
+          if (elapsed < tTotal) {
+            const uBounce = Math.min(1, (elapsed - tImpact) / (tTotal - tImpact));
+            const bounceAmp = 0.12 * Math.pow(1 - uBounce, 1.85);
+            const theta = MAX_FALL_RAD - Math.abs(Math.sin(uBounce * Math.PI * 2.0)) * bounceAmp;
+            applyKingTopplePose(theta, 0);
+          } else {
+            applyKingTopplePose(MAX_FALL_RAD, 0);
+          }
 
           // Subtle damped camera tremor when the heavy stone King crashes onto the altar board
           if (elapsed <= tImpact + 0.28) {
@@ -5018,18 +5316,32 @@ export function initWizardChess() {
 
         if (elapsed >= tTotal) {
           applyKingTopplePose(MAX_FALL_RAD, 0);
-          checkmateState.phase = 'fallen';
-          if (!bannerShown) {
-            showCheckmateBanner(actualWinner, defeatedColor);
+          if (!shouldFractureKing) {
+            checkmateState.phase = 'fallen';
+            renderer.shadowMap.needsUpdate = true;
+            return true;
           }
+          if (kingFractureHandle && marbleFracture.isPending(kingFractureHandle) && fractureWaitElapsed < 0.35) {
+            fractureWaitElapsed += dt;
+            return false;
+          }
+          shatterFallenKing();
           return true;
         }
         return false;
       }
 
-      cancelKingFallTween();
       kingFallTween = stepKingFall;
       activeMoveTweens.push(stepKingFall);
+      // Run first step right away if piece animations are disabled so the King rests & banner appears immediately
+      if (!animsAtStart) {
+        const doneNow = stepKingFall(0);
+        if (doneNow) {
+          const idx = activeMoveTweens.indexOf(stepKingFall);
+          if (idx >= 0) activeMoveTweens.splice(idx, 1);
+          kingFallTween = null;
+        }
+      }
       return true;
     }
 
@@ -5265,14 +5577,35 @@ export function initWizardChess() {
       }
     });
 
+    // Capture wheel BEFORE OrbitControls: Shift+Scroll changes camera FOV zoom; normal Scroll resets FOV zoom and dollies normally
     renderer.domElement.addEventListener(
       'wheel',
-      () => {
+      (e) => {
+        if (duelCameraActive && isDuelUserLocked()) {
+          if (e.shiftKey) {
+            e.preventDefault();
+            e.stopPropagation();
+          }
+          return;
+        }
         if (duelCameraActive) {
           yieldDuelCameraControl();
         }
+        if (e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          let rawDelta = Math.abs(e.deltaY) >= Math.abs(e.deltaX) ? e.deltaY : e.deltaX;
+          if (e.deltaMode === 1) rawDelta *= 16;
+          else if (e.deltaMode === 2) rawDelta *= 240;
+          if (Math.abs(rawDelta) > 1e-4) {
+            const step = Math.sign(rawDelta) * Math.min(6, Math.max(0.8, Math.abs(rawDelta) * 0.032));
+            userZoomFov = Math.max(MIN_ZOOM_FOV, Math.min(MAX_ZOOM_FOV, userZoomFov + step));
+          }
+        } else {
+          userZoomFov = BASE_CAMERA_FOV;
+        }
       },
-      { passive: true }
+      { capture: true, passive: false }
     );
 
     renderer.domElement.addEventListener('pointerup', (e) => {
@@ -6481,11 +6814,11 @@ export function initWizardChess() {
         camera.lookAt(orbitControls.target);
       }
 
-      if (!duelCameraActive && Math.abs(camera.fov - 40) > 1e-4) {
-        const fovAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 12);
-        camera.fov += (40 - camera.fov) * fovAlpha;
-        if (Math.abs(camera.fov - 40) < 0.01) {
-          camera.fov = 40;
+      if (!duelCameraActive && Math.abs(camera.fov - userZoomFov) > 1e-4) {
+        const fovAlpha = 1 - Math.exp(-Math.max(0.001, dt) * 14);
+        camera.fov += (userZoomFov - camera.fov) * fovAlpha;
+        if (Math.abs(camera.fov - userZoomFov) < 0.01) {
+          camera.fov = userZoomFov;
         }
         camera.updateProjectionMatrix();
       }
@@ -6500,26 +6833,39 @@ export function initWizardChess() {
 
       for (let i = shatterDebris.length - 1; i >= 0; i--) {
         const d = shatterDebris[i];
-        d.life -= dt;
-        if (d.life <= 0) {
-          scene.remove(d.mesh);
-          shatterDebris.splice(i, 1);
-          continue;
+        if (!d.persistent) {
+          d.life -= dt;
+          if (d.life <= 0) {
+            scene.remove(d.mesh);
+            shatterDebris.splice(i, 1);
+            continue;
+          }
         }
         d.vel.y -= 9.8 * dt;
         d.mesh.position.addScaledVector(d.vel, dt);
-        if (d.mesh.position.y < BOARD_SURFACE_Y + 0.03) {
-          d.mesh.position.y = BOARD_SURFACE_Y + 0.03;
-          d.vel.y *= -0.35;
+        const radiusY = (d.baseScale || 0.024) * 0.78;
+        const onRimOrBoard = Math.abs(d.mesh.position.x) <= 1.42 && Math.abs(d.mesh.position.z) <= 1.42;
+        const floorY = onRimOrBoard
+          ? BOARD_SURFACE_Y + radiusY
+          : d.persistent
+          ? (Math.abs(d.mesh.position.x) <= 2.2 && Math.abs(d.mesh.position.z) <= 2.1 ? 0.72 : 0.0) + radiusY
+          : BOARD_SURFACE_Y + radiusY;
+        if ((!d.persistent && d.mesh.position.y < floorY && onRimOrBoard) || (d.persistent && d.mesh.position.y < floorY)) {
+          d.mesh.position.y = floorY;
+          if (d.vel.y < 0) {
+            d.vel.y *= -0.35;
+            if (Math.abs(d.vel.y) < 0.12) d.vel.y = 0;
+          }
           d.vel.x *= 0.72;
           d.vel.z *= 0.72;
+          d.rotVel.multiplyScalar(0.86);
         }
         // Bounce flying stone shards off intact pieces on the board so all statues feel solid
         if (d.mesh.position.y < BOARD_SURFACE_Y + 0.48) {
           for (let r = 0; r < 8; r++) {
             for (let c = 0; c < 8; c++) {
               const p = boardState[r][c];
-              if (p && p.mesh) {
+              if (p && p.mesh && p.mesh.visible) {
                 const rx = d.mesh.position.x - p.mesh.position.x;
                 const rz = d.mesh.position.z - p.mesh.position.z;
                 const rDist = Math.hypot(rx, rz);
@@ -6541,7 +6887,7 @@ export function initWizardChess() {
         d.mesh.rotation.x += d.rotVel.x * dt;
         d.mesh.rotation.y += d.rotVel.y * dt;
         d.mesh.rotation.z += d.rotVel.z * dt;
-        if (d.life < 0.5) {
+        if (!d.persistent && d.life < 0.5) {
           const s = Math.max(0.01, d.life * 2);
           d.mesh.scale.setScalar((d.baseScale || 0.036) * s);
         }

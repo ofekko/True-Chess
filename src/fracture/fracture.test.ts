@@ -20,6 +20,7 @@ import {
   createSeededRng,
   launchChunk,
   sizeSpeedFactor,
+  supportBottomOffset,
   supportHalfHeight,
   type ChunkState,
   type Vec3,
@@ -366,3 +367,97 @@ test('interior marble: solid texture in unfractured-piece space, distinct white/
   w.dispose();
   b.dispose();
 });
+
+test('supportBottomOffset uses actual vertices instead of OBB corners and persistent chunks stay settled until cleared', async () => {
+  const wedgeVerts = new Float32Array([
+    -0.1, -0.02, 0,
+     0.1, -0.02, 0,
+     0.0,  0.12, 0,
+     0.0,  0.00, 0.08,
+  ]);
+  const q45 = [0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)] as [number, number, number, number];
+  const obb = supportHalfHeight(q45, [0.1, 0.07, 0.04], 1);
+  const exact = supportBottomOffset(q45, [0.1, 0.07, 0.04], wedgeVerts, 1);
+  assert.ok(exact < obb, `exact vertex support (${exact.toFixed(4)}) avoids OBB floating (${obb.toFixed(4)})`);
+
+  const sources = await sourcesPromise;
+  const scene = new THREE.Scene();
+  const system = new MarbleFractureSystem({
+    scene,
+    groundY: 0.775,
+    runner: (req) => new Promise((res) => setTimeout(() => res(fractureArrays(req)), 5)),
+  });
+  const h = system.prepare(sources.king, [0, 0.9, 0], 0.45, 777);
+  assert.equal(system.isPending(h), true);
+  await new Promise((r) => setTimeout(r, 40));
+  assert.equal(system.isPending(h), false);
+  assert.equal(system.isReady(h), true);
+
+  const frame = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.89, 0), new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), 1.69), new THREE.Vector3(0.34, 0.34, 0.34));
+  assert.equal(
+    system.trigger(h, {
+      outerMaterial: new THREE.MeshBasicMaterial(),
+      color: 'b',
+      frame,
+      impactWorld: [0, 0.85, 0.25],
+      direction: [0, 1],
+      persistent: true,
+      launchScale: 0.34,
+    }),
+    true
+  );
+  const count = system.activeCount;
+  assert.ok(count > 0);
+
+  for (let i = 0; i < 60 * 8; i++) system.step(1 / 60);
+  assert.equal(system.activeCount, count, 'persistent chunks never shrink or despawn over time');
+  assert.ok(system.debugChunks().every((c) => c.settled && c.scale === 1), 'persistent chunks settle at full scale');
+
+  system.clearPersistent();
+  assert.equal(system.activeCount, 0);
+  system.dispose();
+});
+
+test('prebuildStep incrementally builds chunk geometries reused on trigger and disposed on cancel', async () => {
+  const sources = await sourcesPromise;
+  const scene = new THREE.Scene();
+  const system = new MarbleFractureSystem({
+    scene,
+    groundY: 0.775,
+    runner: (req) => Promise.resolve(fractureArrays(req)),
+  });
+
+  const h1 = system.prepare(sources.rook, [0, 0.4, 0.2], 0.25, 101);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(system.isReady(h1), true);
+  // Step 2 chunks at a time until complete
+  let steps = 0;
+  while (!system.prebuildStep(h1, 2) && steps < 20) steps++;
+  assert.equal(system.prebuildStep(h1, 2), true);
+  assert.ok(steps >= 1);
+
+  const frame = new THREE.Matrix4().compose(new THREE.Vector3(0, 0.775, 0), new THREE.Quaternion(), new THREE.Vector3(0.34, 0.34, 0.34));
+  assert.equal(
+    system.trigger(h1, {
+      outerMaterial: new THREE.MeshBasicMaterial(),
+      color: 'w',
+      frame,
+      impactWorld: [0, 0.9, 0.1],
+      direction: [0, -1],
+    }),
+    true
+  );
+  assert.ok(system.activeCount > 0);
+
+  // Cancel after partial prebuild must dispose any built pending geometries cleanly
+  const h2 = system.prepare(sources.pawn, [0, 0.4, 0.2], 0.25, 202);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(system.prebuildStep(h2, 2), false);
+  system.cancel(h2);
+  assert.equal(system.isReady(h2), false);
+  assert.equal(system.pendingCount, 0);
+
+  system.dispose();
+});
+
+

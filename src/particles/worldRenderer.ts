@@ -43,9 +43,14 @@ void main() {
     float a = fract(seed * 47.53) * 6.2831853 + iAge * (2.0 + 4.0 * fract(seed * 13.37));
     float r = sqrt(max(0.0, 1.0 - z * z));
     vec3 n = vec3(r * cos(a), z, r * sin(a));
-    vec3 v = normalize(cameraPosition - iPos);
-    vec3 h = normalize(uLightW + v);
-    float flash = dot(n, uLightW) > 0.0 ? pow(max(0.0, dot(n, h)), 60.0) : 0.0;
+    vec3 toCam = cameraPosition - iPos;
+    float toCamLen = length(toCam);
+    vec3 v = toCamLen > 1e-5 ? toCam / toCamLen : vec3(0.0, 1.0, 0.0);
+    vec3 lv = uLightW + v;
+    float lvLen = length(lv);
+    vec3 h = lvLen > 1e-5 ? lv / lvLen : uLightW;
+    float ndh = max(0.0, dot(n, h));
+    float flash = (dot(n, uLightW) > 0.0 && ndh > 1e-4) ? pow(ndh, 60.0) : 0.0;
     alpha *= 0.06 + flash * 3.0;
     sizeW *= 0.55;
   }
@@ -219,6 +224,25 @@ export class WorldParticleRenderer {
 
   get visible(): boolean {
     return this.mesh.visible;
+  }
+
+  preloadAtlas(): void {
+    this.ensureAtlas();
+  }
+
+  prepareShaderWarmUp(renderer: THREE.WebGLRenderer, camera: THREE.Camera, scene: THREE.Scene): void {
+    this.ensureAtlas();
+    const prevVis = this.mesh.visible;
+    const prevCount = this.geometry.instanceCount;
+    this.geometry.instanceCount = 1;
+    this.mesh.visible = true;
+    try {
+      renderer.compile(this.mesh, camera, scene);
+    } catch {
+      // Ignore in non-WebGL test environments
+    }
+    this.geometry.instanceCount = prevCount;
+    this.mesh.visible = prevVis;
   }
 
   private ensureAtlas(): void {

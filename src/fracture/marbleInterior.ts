@@ -64,8 +64,10 @@ export function marbleInteriorFragment(look: MarbleInteriorLook): string {
     float turb = mi_fbm(mp * 1.3);
     // Diagonal veins distorted by turbulence; thin bright/dark lines plus a softer halo
     float vline = abs(sin(mp.x * 1.7 + mp.y * 2.6 + mp.z * 1.1 + turb * 7.0));
-    float vein = pow(1.0 - vline, 10.0) + 0.35 * pow(1.0 - vline, 3.0);
-    float fine = pow(1.0 - abs(sin(mp.y * 5.0 - mp.z * 3.0 + mi_fbm(mp * 3.1) * 9.0)), 18.0) * 0.5;
+    float oneMinusV = max(1e-4, 1.0 - vline);
+    float vein = pow(oneMinusV, 10.0) + 0.35 * pow(oneMinusV, 3.0);
+    float fineBase = max(1e-4, 1.0 - abs(sin(mp.y * 5.0 - mp.z * 3.0 + mi_fbm(mp * 3.1) * 9.0)));
+    float fine = pow(fineBase, 18.0) * 0.5;
     float cloud = mi_fbm(mp * 0.8 + 3.0);
     vec3 col = mix(${vec3(look.base)}, ${vec3(look.cloud)}, smoothstep(0.35, 0.8, cloud));
     col = mix(col, ${vec3(look.vein)}, clamp((vein + fine) * ${look.veinStrength.toFixed(3)}, 0.0, 1.0));

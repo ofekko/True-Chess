@@ -233,7 +233,7 @@ export default function App() {
 
       <div id="hud-bottom">
         <div className="hint-pill" id="controls-hint">
-          <strong>Controls:</strong> Click Piece to Move &nbsp;•&nbsp; Left-Drag: Orbit &nbsp;•&nbsp; Right-Drag: Pan &nbsp;•&nbsp; Scroll: Zoom &nbsp;•&nbsp; WASD + Q/E: Fly (Shift: Fast) &nbsp;•&nbsp; 1-4: Views &nbsp;•&nbsp; H: Hide UI
+          <strong>Controls:</strong> Click Piece to Move &nbsp;•&nbsp; Left-Drag: Orbit &nbsp;•&nbsp; Right-Drag: Pan &nbsp;•&nbsp; Scroll: Dolly / Reset Zoom &nbsp;•&nbsp; Shift+Scroll: Zoom &nbsp;•&nbsp; WASD + Q/E: Fly (Shift: Fast) &nbsp;•&nbsp; 1-4: Views &nbsp;•&nbsp; H: Hide UI
         </div>
         <div className="hud-bottom-metrics" id="captured-group">
           <div className="captured-pill" id="captured-tray">Captured — White: 0 | Black: 0</div>

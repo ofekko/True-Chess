@@ -215,6 +215,33 @@ export class WorldParticleFx {
     this.shaft.setLight(keyDir[0], keyDir[1], keyDir[2], key[0], key[1], key[2]);
   }
 
+  /** Pre-warms GPU shaders, SoftDepth target, and smoke atlas at load time so first capture has no compile hitch. */
+  warmUp(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    this.renderer.prepareShaderWarmUp(renderer, camera, this.scene);
+    const prevGritVis = this.grit.mesh.visible;
+    const prevGritCount = this.grit.mesh.count;
+    this.grit.mesh.count = 1;
+    this.grit.mesh.visible = true;
+    const prevShaftVis = this.shaft.mesh.visible;
+    this.shaft.mesh.visible = true;
+    try {
+      renderer.compile(this.grit.mesh, camera, this.scene);
+      renderer.compile(this.shaft.mesh, camera, this.scene);
+    } catch {
+      // Ignore in non-WebGL environments
+    }
+    this.grit.mesh.count = prevGritCount;
+    this.grit.mesh.visible = prevGritVis;
+    this.shaft.mesh.visible = prevShaftVis;
+
+    if (!this.softDepthTried) {
+      this.softDepthTried = true;
+      this.softDepth = new SoftDepth(renderer);
+      this.renderer.setSoftDepth(this.softDepth);
+    }
+    this.softDepth?.render(renderer, this.scene, camera);
+  }
+
   /** Before the frame's main render: soft-particle depth pre-pass, only while dust cards are on screen. */
   prepareRender(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
     if (this.mode === 'off' || !this.renderer.visible) return;
