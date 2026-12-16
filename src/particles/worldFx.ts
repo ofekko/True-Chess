@@ -7,6 +7,10 @@ import type * as THREE from 'three';
 import { EmitterAccumulator, ParticleEngine, createEmitParams, resetEmitParams } from './particleEngine.ts';
 import { WORLD_PRESETS, PALETTE, type Rgb } from './presets.ts';
 import { WorldParticleRenderer } from './worldRenderer.ts';
+import { GritRenderer } from './gritRenderer.ts';
+import { LightShaft } from './lightShaft.ts';
+import { SoftDepth } from './softDepth.ts';
+import { gritEnabled, shaftEnabled } from './cardMath.ts';
 import type { ParticleQuality } from './adaptiveDensity.ts';
 
 type Vec = { x: number; y: number; z: number };
@@ -33,6 +37,11 @@ export type WorldFxMode = 'normal' | 'minimal' | 'off';
 export class WorldParticleFx {
   readonly engine: ParticleEngine;
   readonly renderer: WorldParticleRenderer;
+  readonly grit: GritRenderer;
+  readonly shaft: LightShaft;
+  private softDepth: SoftDepth | null = null;
+  private softDepthTried = false;
+  private readonly scene: THREE.Scene;
   private readonly groundY: number;
   private readonly footprint: number;
   private readonly params = createEmitParams();
@@ -64,13 +73,18 @@ export class WorldParticleFx {
       env: { gravityY: -9.81, groundY: opts.groundY + 0.002, restSpeed: 0.03 },
       seed: opts.seed ?? 0x5eed,
     });
-    this.renderer = new WorldParticleRenderer(this.engine);
-    opts.scene.add(this.renderer.points);
+    this.scene = opts.scene;
+    this.renderer = new WorldParticleRenderer(this.engine, opts.groundY);
+    this.grit = new GritRenderer(this.engine);
+    this.shaft = new LightShaft();
+    opts.scene.add(this.renderer.mesh, this.grit.mesh, this.shaft.mesh);
   }
 
   setMode(quality: ParticleQuality, mode: WorldFxMode): void {
     this.mode = quality === 'off' ? 'off' : mode;
     this.engine.setQuality(this.mode === 'off' ? 'off' : quality);
+    this.grit.enabled = gritEnabled(quality, this.mode);
+    this.shaft.enabled = shaftEnabled(quality, this.mode);
     if (this.mode !== 'normal') {
       this.hover = null;
       this.hold = null;
@@ -138,9 +152,15 @@ export class WorldParticleFx {
     // The real fracture already throws chunks; the shard fallback gets a little more dust to read as stone
     p.countScale = fractured ? 1 : 1.25;
     this.count('captureDust', this.engine.emit(WORLD_PRESETS.captureDust, x, y, z, p));
+    p.dirY = 0.55;
+    this.count('captureGrit', this.engine.emit(WORLD_PRESETS.captureGrit, x, y, z, p));
     p.dirY = 0.7;
     p.countScale = 1;
     this.count('captureGlint', this.engine.emit(WORLD_PRESETS.captureGlint, x, y, z, p));
+    if (this.shaft.enabled) {
+      this.shaft.trigger(x, this.groundY, z);
+      this.count('lightShaft', 1);
+    }
   }
 
   /** A piece was selected by the player. */
@@ -181,6 +201,29 @@ export class WorldParticleFx {
     }
     this.engine.step(dt);
     this.renderer.update(renderer, camera);
+    this.grit.update(camera);
+    this.shaft.update(dt);
+  }
+
+  /**
+   * Scene light for the dust: ambient tint (sky + firelight), key-light colour and world direction
+   * (toward the light), and the warm glint colour. Linear RGB.
+   */
+  setLighting(amb: Rgb, key: Rgb, keyDir: Rgb, glint: Rgb): void {
+    this.renderer.setLighting(amb[0], amb[1], amb[2], key[0], key[1], key[2], glint[0], glint[1], glint[2]);
+    this.renderer.setKeyLightDirection(keyDir[0], keyDir[1], keyDir[2]);
+    this.shaft.setLight(keyDir[0], keyDir[1], keyDir[2], key[0], key[1], key[2]);
+  }
+
+  /** Before the frame's main render: soft-particle depth pre-pass, only while dust cards are on screen. */
+  prepareRender(renderer: THREE.WebGLRenderer, camera: THREE.Camera): void {
+    if (this.mode === 'off' || !this.renderer.visible) return;
+    if (!this.softDepthTried) {
+      this.softDepthTried = true;
+      this.softDepth = new SoftDepth(renderer);
+      this.renderer.setSoftDepth(this.softDepth);
+    }
+    this.softDepth?.render(renderer, this.scene, camera);
   }
 
   private trackMover(dt: number): void {
@@ -250,7 +293,11 @@ export class WorldParticleFx {
       emissionScale: this.engine.emissionScale,
       mode: this.mode,
       quality: this.engine.quality,
-      drawVisible: this.renderer.points.visible,
+      drawVisible: this.renderer.visible,
+      cards: this.renderer.drawn,
+      grit: this.grit.drawn,
+      shaftActive: this.shaft.active,
+      softDepth: !!(this.softDepth && this.softDepth.texture),
       counts: { ...this.counts },
     };
   }
@@ -261,5 +308,8 @@ export class WorldParticleFx {
     this.hold = null;
     this.engine.clear();
     this.renderer.dispose();
+    this.grit.dispose();
+    this.shaft.dispose();
+    this.softDepth?.dispose();
   }
 }

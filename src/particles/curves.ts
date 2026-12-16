@@ -11,6 +11,10 @@ export const CURVE = {
   shrink: 5,
   gather: 6,
   puff: 7,
+  /** Smoke card: starts small and keeps billowing out as it thins. */
+  billow: 8,
+  /** Smoke card opacity: quick bloom, long thinning tail. */
+  smoke: 9,
 } as const;
 export type CurveId = (typeof CURVE)[keyof typeof CURVE];
 
@@ -27,6 +31,8 @@ const CURVE_KEYS: Record<CurveId, Keys> = {
   [CURVE.shrink]: [[0, 1], [1, 0.35]],
   [CURVE.gather]: [[0, 0], [0.7, 0.85], [0.9, 1], [1, 0]],
   [CURVE.puff]: [[0, 0.55], [0.25, 1.15], [1, 1.9]],
+  [CURVE.billow]: [[0, 0.45], [0.3, 1.2], [1, 2.3]],
+  [CURVE.smoke]: [[0, 0], [0.08, 1], [0.45, 0.62], [1, 0]],
 };
 
 function bake(keys: Keys): Float32Array {
