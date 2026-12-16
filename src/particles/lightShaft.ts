@@ -43,7 +43,7 @@ void main() {
 }
 `;
 
-export const SHAFT_PEAK = 0.3;
+export const SHAFT_PEAK = 0.45;
 const SHAFT_LENGTH = 2.6;
 
 export class LightShaft {
@@ -58,7 +58,7 @@ export class LightShaft {
 
   constructor() {
     // Narrow at the board, opening toward the light; translated so y=0 is the board end
-    this.geometry = new THREE.CylinderGeometry(0.34, 0.2, 1, 18, 1, true);
+    this.geometry = new THREE.CylinderGeometry(0.42, 0.28, 1, 18, 1, true);
     this.geometry.translate(0, 0.5, 0);
     // CylinderGeometry uv.y runs 1 at the top: flip so 0 = board end
     const uv = this.geometry.getAttribute('uv') as THREE.BufferAttribute;

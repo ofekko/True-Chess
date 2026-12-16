@@ -11,7 +11,7 @@ export const ATLAS_FRAMES = ATLAS_COLS * ATLAS_ROWS;
 /** Card quads are drawn this much larger than a particle's size: the puff fills ~60% of its atlas cell. */
 export const CARD_SIZE_SCALE = 1.7;
 /** Largest on-screen card, as a fraction of the drawing-buffer height (bounds overdraw near the camera). */
-export const CARD_MAX_SCREEN_FRACTION = 0.16;
+export const CARD_MAX_SCREEN_FRACTION = 0.28;
 
 const fract = (x: number) => x - Math.floor(x);
 
