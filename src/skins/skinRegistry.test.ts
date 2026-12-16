@@ -5,6 +5,8 @@ import {
   fractureSourceKey,
   getSculptedFinish,
   isSculptedFinishId,
+  sculptedBoardYaw,
+  sculptedPieceNodeFor,
   sculptedPieceNodeName,
 } from './skinRegistry.ts';
 
@@ -34,4 +36,16 @@ test('fracture source keys: per colour for sculpted skins (UVs differ), shared f
   assert.equal(fractureSourceKey('marble', 'pawn', 'w'), fractureSourceKey('marble', 'pawn', 'b'));
   assert.notEqual(fractureSourceKey('walnut-oak', 'pawn', 'w'), fractureSourceKey('walnut-oak', 'pawn', 'b'));
   assert.notEqual(fractureSourceKey('walnut-oak', 'pawn', 'w'), fractureSourceKey('cream-marble', 'pawn', 'w'));
+});
+
+test('per-finish side mapping: White always gets the light islands (walnut atlas is inverted)', () => {
+  const cream = getSculptedFinish('cream-marble');
+  const walnut = getSculptedFinish('walnut-oak');
+  assert.equal(sculptedPieceNodeFor(cream, 'queen', 'w'), 'queen_w');
+  assert.equal(sculptedPieceNodeFor(cream, 'queen', 'b'), 'queen_b');
+  assert.equal(sculptedPieceNodeFor(walnut, 'queen', 'w'), 'queen_b');
+  assert.equal(sculptedPieceNodeFor(walnut, 'queen', 'b'), 'queen_w');
+  assert.equal(sculptedBoardYaw(cream), 0);
+  assert.equal(sculptedBoardYaw(walnut), Math.PI / 2);
+  assert.deepEqual(SCULPTED_FINISHES.filter((f) => f.swapSides).map((f) => f.id), ['walnut-oak']);
 });

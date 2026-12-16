@@ -25,7 +25,7 @@ import {
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
 import { gameSettings, normalizeBoardSkin, normalizePieceSkin, resolveAiLevel, resolveCapturePresentation } from './settings/gameSettings';
-import { fractureSourceKey, isSculptedFinishId, sculptedPieceNodeName } from './skins/skinRegistry';
+import { fractureSourceKey, getSculptedFinish, isSculptedFinishId, sculptedBoardYaw, sculptedPieceNodeFor } from './skins/skinRegistry';
 import { SculptedFinishCache, loadSculptedGeometry } from './skins/sculptedSkinAssets';
 import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
 import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
@@ -1589,7 +1589,7 @@ export function initWizardChess() {
     // Rigid (non-rigged) template for the active skin, or null for the Animated set.
     function getStaticPieceTemplate(type, color) {
       if (isSculptedFinishId(activePieceSkin) && pieceFinish) {
-        return sculptedPieceTemplates[sculptedPieceNodeName(type, color)] || null;
+        return sculptedPieceTemplates[sculptedPieceNodeFor(getSculptedFinish(activePieceSkin), type, color)] || null;
       }
       if (activePieceSkin === 'marble') return marblePieceTemplates[type] || null;
       return null;
@@ -1944,6 +1944,7 @@ export function initWizardChess() {
           boardGroup.add(sculptedBoardMesh);
         }
         sculptedBoardMesh.material = finish.material;
+        sculptedBoardMesh.rotation.y = sculptedBoardYaw(getSculptedFinish(next));
         sculptedBoardMesh.visible = true;
       } else if (sculptedBoardMesh) {
         sculptedBoardMesh.visible = false;

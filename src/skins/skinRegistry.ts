@@ -17,6 +17,13 @@ export interface SculptedFinish {
   roughness: string;
   metalness: number;
   envMapIntensity: number;
+  /**
+   * HQ's atlases do not all put the light material on the same islands: in the walnut atlas the islands
+   * the source set used for White (and for the board's a1-parity squares) are the dark mahogany. When true,
+   * White uses the other UV set and the board turns 90 degrees, so White is always the light material and a1
+   * is always a dark square (chess convention). Measured from the atlases (see PROGRESS notes).
+   */
+  swapSides: boolean;
 }
 
 export const SCULPTED_ASSET_BASE = './assets/skins/';
@@ -24,15 +31,15 @@ export const SCULPTED_GEOMETRY_URL = SCULPTED_ASSET_BASE + 'sculpted-set.glb';
 /** Ambient occlusion is baked from the shared geometry, so one map serves every finish. */
 export const SCULPTED_AO_URL = SCULPTED_ASSET_BASE + 'ao.webp';
 
-function finish(id: SculptedFinishId, label: string, envMapIntensity: number): SculptedFinish {
+function finish(id: SculptedFinishId, label: string, envMapIntensity: number, swapSides = false): SculptedFinish {
   const dir = SCULPTED_ASSET_BASE + id + '/';
-  return { id, label, albedo: dir + 'albedo.webp', normal: dir + 'normal.webp', roughness: dir + 'rough.webp', metalness: 0.05, envMapIntensity };
+  return { id, label, albedo: dir + 'albedo.webp', normal: dir + 'normal.webp', roughness: dir + 'rough.webp', metalness: 0.05, envMapIntensity, swapSides };
 }
 
 export const SCULPTED_FINISHES: ReadonlyArray<SculptedFinish> = [
   finish('cream-marble', 'Cream & Dark Marble', 0.8),
   finish('copper-slate', 'Copper & Grey Slate', 0.9),
-  finish('walnut-oak', 'Walnut & Light Oak', 0.6),
+  finish('walnut-oak', 'Walnut & Light Oak', 0.6, true),
   finish('carrara-green', 'Carrara & Green Marble', 0.9),
 ];
 
@@ -53,6 +60,17 @@ export function getSculptedFinish(id: SculptedFinishId): SculptedFinish {
  */
 export function sculptedPieceNodeName(type: SculptedPieceType, side: SculptedSide): string {
   return type + '_' + (side === 'w' ? 'w' : 'b');
+}
+
+/** Mesh a side's pieces use in a finish: White gets the light islands, Black the dark ones. */
+export function sculptedPieceNodeFor(finishDef: Pick<SculptedFinish, 'swapSides'>, type: SculptedPieceType, side: SculptedSide): string {
+  const uvSide: SculptedSide = finishDef.swapSides ? (side === 'w' ? 'b' : 'w') : side;
+  return sculptedPieceNodeName(type, uvSide);
+}
+
+/** Yaw for the sculpted board so its light squares match the engine's (a1 dark). */
+export function sculptedBoardYaw(finishDef: Pick<SculptedFinish, 'swapSides'>): number {
+  return finishDef.swapSides ? Math.PI / 2 : 0;
 }
 
 export const SCULPTED_BOARD_NODE = 'Board';
