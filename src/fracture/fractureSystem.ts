@@ -22,6 +22,7 @@ import {
   type FractureTuning,
   type Vec3,
 } from './fracturePhysics.ts';
+import { MARBLE_POS_ATTRIBUTE, createInnerMarbleMaterial, marblePositions } from './marbleInterior.ts';
 
 /** Global cap on live chunks (two overlapping captures at the per-capture cap). */
 export const MAX_ACTIVE_CHUNKS = 40;
@@ -114,15 +115,7 @@ export function createFractureWorkerRunner(): (FractureRunner & { terminate: () 
   return run;
 }
 
-export function createInnerMarbleMaterial(color: 'w' | 'b'): THREE.MeshStandardMaterial {
-  // Freshly broken marble: lighter and matte, no albedo map (so no texture seams on the cut faces)
-  return new THREE.MeshStandardMaterial({
-    name: `marble_interior_${color}`,
-    color: color === 'w' ? 0xf4f0e8 : 0x6a676b,
-    roughness: 0.9,
-    metalness: 0,
-  });
-}
+export { createInnerMarbleMaterial };
 
 interface PendingFracture {
   seed: number;
@@ -269,6 +262,7 @@ export class MarbleFractureSystem {
       geo.setAttribute('position', new THREE.BufferAttribute(c.positions, 3));
       geo.setAttribute('normal', new THREE.BufferAttribute(c.normals, 3));
       geo.setAttribute('uv', new THREE.BufferAttribute(c.uvs, 2));
+      geo.setAttribute(MARBLE_POS_ATTRIBUTE, new THREE.BufferAttribute(marblePositions(c.positions, c.center), 3));
       geo.setIndex(new THREE.BufferAttribute(c.index, 1));
       geo.addGroup(0, c.outerIndexCount, 0);
       geo.addGroup(c.outerIndexCount, c.index.length - c.outerIndexCount, 1);
@@ -284,7 +278,7 @@ export class MarbleFractureSystem {
       mesh.quaternion.copy(frameQuat);
       mesh.scale.setScalar(s);
       const p: Vec3 = [center.x, center.y, center.z];
-      const launch = launchChunk({ center: p, impact: input.impactWorld, direction: input.direction }, rng, this.tuning);
+      const launch = launchChunk({ center: p, impact: input.impactWorld, direction: input.direction, size: size.length() * s }, rng, this.tuning);
       const state = createChunkState(
         p,
         [size.x * 0.5 * s, size.y * 0.5 * s, size.z * 0.5 * s],

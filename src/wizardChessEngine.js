@@ -28,6 +28,7 @@ import { gameSettings, normalizePieceSkin, resolveAiLevel, resolveCapturePresent
 import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
 import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
 import { BumpSoundGate, detectBumps } from './motion/bumps';
+import { restHeadingForColor, setUprightHeading } from './motion/heading';
 import { MarbleFractureSystem, buildFractureSource, createFractureWorkerRunner } from './fracture/fractureSystem';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
@@ -1718,7 +1719,7 @@ export function initWizardChess() {
       const scale = BOARD_SQ_SIZE;
       root.scale.set(scale, scale, scale);
       // White (at +Z, r=6,7) faces -Z (Math.PI); Black (at -Z, r=0,1) faces +Z (0)
-      root.rotation.y = color === 'w' ? Math.PI : 0;
+      setUprightHeading(root, restHeadingForColor(color));
       scene.add(root);
 
       const pieceObj = {
@@ -2438,8 +2439,9 @@ export function initWizardChess() {
         let hz = shatterOrigin.z - attackerPos.z;
         const hl = Math.hypot(hx, hz);
         if (hl < 1e-4) {
-          hx = -Math.sin(captured.mesh.rotation.y);
-          hz = -Math.cos(captured.mesh.rotation.y);
+          const facing = new THREE.Vector3(0, 0, 1).applyQuaternion(captured.mesh.quaternion);
+          hx = -facing.x;
+          hz = -facing.z;
         } else {
           hx /= hl;
           hz /= hl;
@@ -2631,7 +2633,7 @@ export function initWizardChess() {
       const duelCapture = isCapture && capturePresentation.duel;
       const visualHeadingBefore = piece.motion ? piece.motion.heading.value : moveHeading;
       const turnLead = animsEnabled ? turnLeadSeconds(shortestAngleDelta(visualHeadingBefore, moveHeading)) : 0;
-      piece.mesh.rotation.y = moveHeading;
+      setUprightHeading(piece.mesh, moveHeading);
       playPieceClip(piece, 'Move', true, 0.10);
       // Every human/AI/remote/scripted move goes through here: castling = castle sound only, knights = no drag
       const startSfx = getMoveStartSfxPlan(piece.type, isCastlingMove);
@@ -2649,13 +2651,13 @@ export function initWizardChess() {
       if (castleRook && castleRook.mesh) {
         const rDx = castleRookEndPos.x - castleRookStartPos.x;
         const rDz = castleRookEndPos.z - castleRookStartPos.z;
-        castleRook.mesh.rotation.y = Math.atan2(rDx, rDz);
+        setUprightHeading(castleRook.mesh, Math.atan2(rDx, rDz));
         playPieceClip(castleRook, 'Move', true, 0.10);
       }
 
       // Defending enemy statue turns to face the incoming attacker shield-to-shield
       if (isCapture && captured && captured.mesh) {
-        captured.mesh.rotation.y = Math.atan2(-dx, -dz);
+        setUprightHeading(captured.mesh, Math.atan2(-dx, -dz));
       }
       const fractureHandle = isCapture ? prepareCaptureFracture(captured, startPos) : 0;
 
@@ -3062,7 +3064,7 @@ export function initWizardChess() {
           castleRook.hasMoved = true;
           if (castleRook.mesh) {
             castleRook.mesh.position.copy(castleRookEndPos);
-            castleRook.mesh.rotation.y = castleRook.color === 'w' ? Math.PI : 0;
+            setUprightHeading(castleRook.mesh, restHeadingForColor(castleRook.color));
           }
           playPieceClip(castleRook, 'Idle', true, 0.18);
         }
@@ -3080,7 +3082,7 @@ export function initWizardChess() {
           promotionSfxPlayed = true;
         } else {
           piece.mesh.position.copy(endPos);
-          piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
+          setUprightHeading(piece.mesh, restHeadingForColor(piece.color));
           playPieceClip(piece, 'Idle', true, 0.18);
         }
 
@@ -3444,7 +3446,7 @@ export function initWizardChess() {
       const home = boardToWorld(r, c);
       piece.mesh.position.copy(home);
       piece.mesh.quaternion.identity();
-      piece.mesh.rotation.y = piece.color === 'w' ? Math.PI : 0;
+      setUprightHeading(piece.mesh, restHeadingForColor(piece.color));
     }
 
     /** Zeroes every piece's motion state (springs/velocities, pivot transform, external tilt, bump push, heading lag). */
@@ -4243,7 +4245,7 @@ export function initWizardChess() {
         const revDx = startWorld.x - endWorld.x;
         const revDz = startWorld.z - endWorld.z;
         if (Math.hypot(revDx, revDz) > 0.001) {
-          playedPiece.mesh.rotation.y = Math.atan2(revDx, revDz);
+          setUprightHeading(playedPiece.mesh, Math.atan2(revDx, revDz));
         }
         playPieceClip(playedPiece, 'Move', true, 0.08);
         moveSfxPlayer.playMoveSound({ volume: 0.72 });
@@ -4259,7 +4261,7 @@ export function initWizardChess() {
             const rdx = rookToWorld.x - rookFromWorld.x;
             const rdz = rookToWorld.z - rookFromWorld.z;
             if (Math.hypot(rdx, rdz) > 0.001) {
-              revRook.mesh.rotation.y = Math.atan2(rdx, rdz);
+              setUprightHeading(revRook.mesh, Math.atan2(rdx, rdz));
             }
             playPieceClip(revRook, 'Move', true, 0.08);
           }
@@ -4307,7 +4309,7 @@ export function initWizardChess() {
             playedPiece.c = mv.fromC;
             playedPiece.hasMoved = Boolean(mv.prevPieceHasMoved);
             playedPiece.mesh.position.copy(startWorld);
-            playedPiece.mesh.rotation.y = playedPiece.color === 'w' ? Math.PI : 0;
+            setUprightHeading(playedPiece.mesh, restHeadingForColor(playedPiece.color));
             playPieceClip(playedPiece, 'Idle', true, 0.14);
 
             if (revRook && revRook.mesh && rookToWorld) {
@@ -4317,7 +4319,7 @@ export function initWizardChess() {
               revRook.c = mv.castleRookFromC;
               revRook.hasMoved = Boolean(mv.prevRookHasMoved);
               revRook.mesh.position.copy(rookToWorld);
-              revRook.mesh.rotation.y = revRook.color === 'w' ? Math.PI : 0;
+              setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
               playPieceClip(revRook, 'Idle', true, 0.14);
             }
 
@@ -4417,7 +4419,7 @@ export function initWizardChess() {
           const rdx = toVec.x - fromVec.x;
           const rdz = toVec.z - fromVec.z;
           if (Math.hypot(rdx, rdz) > 0.001) {
-            revPiece.mesh.rotation.y = Math.atan2(rdx, rdz);
+            setUprightHeading(revPiece.mesh, Math.atan2(rdx, rdz));
           }
           playPieceClip(revPiece, 'Move', true, 0.08);
           moveSfxPlayer.playMoveSound({ volume: 0.72 });
@@ -4426,7 +4428,7 @@ export function initWizardChess() {
           const rrx = rookToVec.x - rookFromVec.x;
           const rrz = rookToVec.z - rookFromVec.z;
           if (Math.hypot(rrx, rrz) > 0.001) {
-            revRook.mesh.rotation.y = Math.atan2(rrx, rrz);
+            setUprightHeading(revRook.mesh, Math.atan2(rrx, rrz));
           }
           playPieceClip(revRook, 'Move', true, 0.08);
         }
@@ -4457,13 +4459,13 @@ export function initWizardChess() {
           if (u >= 1) {
             if (revPiece && revPiece.mesh) {
               revPiece.mesh.position.copy(toVec);
-              revPiece.mesh.rotation.y = revPiece.color === 'w' ? Math.PI : 0;
+              setUprightHeading(revPiece.mesh, restHeadingForColor(revPiece.color));
               revPiece.hasMoved = meta.prevPieceHasMoved;
               playPieceClip(revPiece, 'Idle', true, 0.14);
             }
             if (revRook && revRook.mesh && rookToVec) {
               revRook.mesh.position.copy(rookToVec);
-              revRook.mesh.rotation.y = revRook.color === 'w' ? Math.PI : 0;
+              setUprightHeading(revRook.mesh, restHeadingForColor(revRook.color));
               revRook.hasMoved = meta.prevRookHasMoved;
               playPieceClip(revRook, 'Idle', true, 0.14);
             }
@@ -6450,7 +6452,15 @@ export function initWizardChess() {
             r, c, type: p.type, color: p.color,
             rootOffset: Math.hypot(p.mesh.position.x - home.x, p.mesh.position.z - home.z),
             pivotOffset: pivot ? pivot.position.length() : 0,
-            pivotAngle: pivot ? 2 * Math.acos(Math.min(1, Math.abs(pivot.quaternion.w))) : 0
+            pivotAngle: pivot ? 2 * Math.acos(Math.min(1, Math.abs(pivot.quaternion.w))) : 0,
+            // Root heading and the rendered (pivot world) heading, radians about +Y from +Z
+            heading: Math.atan2(motionTmp.fwd.set(0, 0, 1).applyQuaternion(p.mesh.quaternion).x, motionTmp.fwd.z),
+            visualHeading: (() => {
+              const q = new THREE.Quaternion();
+              (pivot || p.mesh).getWorldQuaternion(q);
+              const f = new THREE.Vector3(0, 0, 1).applyQuaternion(q);
+              return Math.atan2(f.x, f.z);
+            })()
           });
         }
       }
