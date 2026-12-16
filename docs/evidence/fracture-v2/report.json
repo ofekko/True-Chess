@@ -1,0 +1,117 @@
+{
+  "errors": [],
+  "throwMetrics": [
+    {
+      "capture": "rookxqueen",
+      "dir": [
+        0,
+        -1
+      ],
+      "n": 10,
+      "alongMedian": 0.892,
+      "alongP10": 0.369,
+      "alongP90": 1.08,
+      "alongMax": 1.124,
+      "sideAbsMedian": 0.313,
+      "sideAbsP90": 0.456,
+      "sideMin": -0.142,
+      "sideMax": 0.508,
+      "fanDegP90": 23.546,
+      "backwardFrac": 1
+    },
+    {
+      "capture": "rookxrook",
+      "dir": [
+        1,
+        0
+      ],
+      "n": 10,
+      "alongMedian": 0.696,
+      "alongP10": 0.364,
+      "alongP90": 0.895,
+      "alongMax": 0.942,
+      "sideAbsMedian": 0.124,
+      "sideAbsP90": 0.425,
+      "sideMin": -0.146,
+      "sideMax": 0.728,
+      "fanDegP90": 28.546,
+      "backwardFrac": 1
+    },
+    {
+      "capture": "bishopxbishop",
+      "dir": [
+        0.71,
+        -0.71
+      ],
+      "n": 9,
+      "alongMedian": 0.83,
+      "alongP10": 0.387,
+      "alongP90": 1.084,
+      "alongMax": 1.168,
+      "sideAbsMedian": 0.228,
+      "sideAbsP90": 0.352,
+      "sideMin": -0.352,
+      "sideMax": 0.379,
+      "fanDegP90": 22.122,
+      "backwardFrac": 1
+    }
+  ],
+  "fractureStats": {
+    "fractures": 2,
+    "fallbacks": 0,
+    "peakActive": 14,
+    "lastFractureMs": 40.600000001490116,
+    "maxFractureMs": 108.70000000298023,
+    "lastSpawnMs": 0.7000000029802322,
+    "maxSpawnMs": 2.899999998509884,
+    "enabled": true,
+    "active": 0,
+    "pending": 0,
+    "shards": 0
+  },
+  "facingMarble": {
+    "w": {
+      "pieces": 32,
+      "wrongFacing": []
+    },
+    "b": {
+      "pieces": 32,
+      "wrongFacing": []
+    }
+  },
+  "facingAnimated": {
+    "w": {
+      "pieces": 32,
+      "wrongFacing": []
+    },
+    "b": {
+      "pieces": 32,
+      "wrongFacing": [
+        "wknight@76:-153"
+      ]
+    }
+  },
+  "afterSkinSwitchAndMoves": {
+    "moves": 2,
+    "pieces": 32,
+    "wrongFacing": []
+  },
+  "aiVsAi": {
+    "animated": {
+      "moves": 21,
+      "finalCheck": {
+        "pieces": 30,
+        "wrongFacing": []
+      },
+      "restSnapshotsWithWrongFacing": []
+    },
+    "marble": {
+      "moves": 19,
+      "finalCheck": {
+        "pieces": 30,
+        "wrongFacing": []
+      },
+      "restSnapshotsWithWrongFacing": []
+    }
+  }
+}
