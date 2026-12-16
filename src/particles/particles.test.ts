@@ -90,6 +90,7 @@ function runScenario(frameDts: number[], seed = 7) {
   p.dirX = -1; p.dirY = 0.35; p.dirZ = 0.2; p.r = 0.9; p.g = 0.88; p.b = 0.84;
   engine.emit(WORLD_PRESETS.captureDust, 0.2, 1.0, -0.3, p);
   engine.emit(WORLD_PRESETS.captureGlint, 0.2, 1.0, -0.3, p);
+  engine.emit(WORLD_PRESETS.captureGrit, 0.2, 1.0, -0.3, p);
   p.dirX = 0.3; p.dirY = 0.2; p.dirZ = 0;
   engine.emit(WORLD_PRESETS.dropPuff, 0, 0.775, 0, p);
   for (const dt of frameDts) engine.step(dt);

@@ -53,6 +53,8 @@ export interface EmitterPreset {
   friction: number;
   /** Fraction of the caller's velocity added to each particle. */
   inheritVelocity: number;
+  /** Coarse grit: lit 3D shards near the camera instead of a dust card. */
+  grit: boolean;
 }
 
 // Palette: marble dust per side (matches the Marble skin albedos and the fracture interiors),
@@ -93,6 +95,7 @@ const base: EmitterPreset = {
   bounce: 0,
   friction: 0,
   inheritVelocity: 0,
+  grit: false,
 };
 const preset = (p: Partial<EmitterPreset>): EmitterPreset => Object.freeze({ ...base, ...p });
 
@@ -100,15 +103,15 @@ const preset = (p: Partial<EmitterPreset>): EmitterPreset => Object.freeze({ ...
 export const WORLD_PRESETS = {
   /** Faint marble dust shed behind a travelling piece (rate scales with its speed). */
   dragDust: preset({
-    rate: 46, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.7, 1.4],
-    size: [0.011, 0.02], opacity: [0.3, 0.5], sizeCurve: CURVE.grow, opacityCurve: CURVE.fadeInOut,
+    rate: 16, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.9, 1.7],
+    size: [0.045, 0.075], opacity: [0.26, 0.4], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.06, spawnPlane: 'xz', spawnOnEdge: 0, gravityScale: 0.06, dragLinear: 2.4, dragQuadratic: 8,
     groundCollide: true, bounce: 0.08, friction: 7, inheritVelocity: 0.12,
   }),
   /** Soft dust puff where a piece lands, thrown along its travel direction. */
   dropPuff: preset({
-    burst: [22, 30], shape: 'radial', speed: [0.18, 0.5], life: [0.7, 1.4],
-    size: [0.018, 0.034], opacity: [0.4, 0.62], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
+    burst: [12, 16], shape: 'radial', speed: [0.18, 0.5], life: [0.9, 1.7],
+    size: [0.08, 0.14], opacity: [0.55, 0.8], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.155, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.12, dragLinear: 3.2, dragQuadratic: 12,
     groundCollide: true, bounce: 0.05, friction: 9, inheritVelocity: 0.35,
   }),
@@ -121,10 +124,17 @@ export const WORLD_PRESETS = {
   }),
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
-    burst: [44, 60], shape: 'cone', spread: 0.85, speed: [0.4, 1.3], life: [0.9, 1.9],
-    size: [0.014, 0.032], opacity: [0.36, 0.6], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
-    spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.3, dragLinear: 1.2, dragQuadratic: 2.5,
-    groundCollide: true, bounce: 0.1, friction: 6,
+    burst: [30, 38], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
+    size: [0.11, 0.2], opacity: [0.5, 0.75], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.12, dragLinear: 1.8, dragQuadratic: 4,
+    groundCollide: true, bounce: 0.05, friction: 6,
+  }),
+  /** Coarse marble grit from a capture: lit 3D shards near the camera (dust cards cover it further out). */
+  captureGrit: preset({
+    burst: [10, 16], shape: 'cone', spread: 0.95, speed: [0.7, 1.7], life: [1.3, 2.2],
+    size: [0.007, 0.015], opacity: [1, 1], opacityCurve: CURVE.constant,
+    spawnRadius: 0.08, gravityScale: 1, dragLinear: 0.4, dragQuadratic: 0,
+    groundCollide: true, bounce: 0.3, friction: 5, grit: true,
   }),
   /** A few soft firelit glimmers riding the capture dust. */
   captureGlint: preset({

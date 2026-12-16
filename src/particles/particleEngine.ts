@@ -4,7 +4,7 @@
  */
 import { FixedStepClock, MOTION_STEP_SECONDS } from '../motion/springs.ts';
 import { createSeededRng } from '../fracture/fracturePhysics.ts';
-import { GROUND_COLLIDE, ParticlePool } from './particlePool.ts';
+import { GROUND_COLLIDE, GRIT, ParticlePool } from './particlePool.ts';
 import { integrateParticles, type ParticleEnvironment } from './integrator.ts';
 import { AdaptiveDensity, QUALITY_SCALE, type AdaptiveDensityOptions, type ParticleQuality } from './adaptiveDensity.ts';
 import type { EmitterPreset } from './presets.ts';
@@ -237,7 +237,8 @@ export class ParticleEngine {
       pool.dragQuadratic[i] = preset.dragQuadratic;
       pool.bounce[i] = preset.bounce;
       pool.friction[i] = preset.friction;
-      pool.flags[i] = preset.groundCollide ? GROUND_COLLIDE : 0;
+      pool.flags[i] = (preset.groundCollide ? GROUND_COLLIDE : 0) | (preset.grit ? GRIT : 0);
+      pool.seed[i] = rng();
     }
     this.spawnedTotal += spawned;
     if (pool.count > this.peakAlive) this.peakAlive = pool.count;

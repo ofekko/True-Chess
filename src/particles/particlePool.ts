@@ -4,6 +4,8 @@
  * hot loops never branch on dead slots and nothing is allocated after construction.
  */
 export const GROUND_COLLIDE = 1;
+/** Coarse marble grit: drawn as lit 3D shards near the camera, skipped by the dust cards. */
+export const GRIT = 2;
 
 export class ParticlePool {
   readonly capacity: number;
@@ -26,6 +28,8 @@ export class ParticlePool {
   readonly sizeCurve: Uint8Array;
   readonly alphaCurve: Uint8Array;
   readonly flags: Uint8Array;
+  /** 0..1 per particle: picks the card's atlas frame, start angle, spin and glint facet. */
+  readonly seed: Float32Array;
 
   constructor(capacity: number) {
     if (!(capacity > 0) || !Number.isInteger(capacity)) throw new RangeError('capacity must be a positive integer');
@@ -46,6 +50,7 @@ export class ParticlePool {
     this.sizeCurve = new Uint8Array(capacity);
     this.alphaCurve = new Uint8Array(capacity);
     this.flags = new Uint8Array(capacity);
+    this.seed = new Float32Array(capacity);
   }
 
   get isFull(): boolean {
@@ -98,5 +103,6 @@ export class ParticlePool {
     this.sizeCurve[to] = this.sizeCurve[from];
     this.alphaCurve[to] = this.alphaCurve[from];
     this.flags[to] = this.flags[from];
+    this.seed[to] = this.seed[from];
   }
 }

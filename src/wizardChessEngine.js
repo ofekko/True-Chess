@@ -147,7 +147,10 @@ export function initWizardChess() {
     const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.10, 65);
     camera.position.set(0, 2.22, 2.72);
     const renderPipeline = createCinematicRenderPipeline(renderer, scene, camera, isSoftwareGl);
+    // Set once the particle layer exists: its soft-particle depth pre-pass runs before every frame render
+    let particlePreRender = null;
     const renderScene = () => {
+      if (particlePreRender) particlePreRender();
       renderPipeline.renderFrame(elapsedTotal);
     };
 
@@ -872,6 +875,7 @@ export function initWizardChess() {
     }
     gameSettings.subscribe(syncParticleMode);
     syncParticleMode();
+    particlePreRender = () => worldFx.prepareRender(renderer, camera);
     try {
       window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change', syncParticleMode);
     } catch {}
@@ -6626,7 +6630,7 @@ export function initWizardChess() {
 
     // Dust takes the scene light's hue (skylight + live brazier flicker); glints take the firelight colour
     function updateParticleLighting() {
-      if (!worldFx.renderer.points.visible && worldFx.engine.idle) return;
+      if (!worldFx.renderer.visible && worldFx.engine.idle) return;
       const hc = hemiLight.color;
       let fr = 0, fg = 0, fb = 0, fi = 0, fiBase = 0;
       for (const l of brazierLights) {
@@ -6637,14 +6641,21 @@ export function initWizardChess() {
       const flick = fiBase > 0 ? fi / fiBase : 1;
       const fn = Math.max(1e-4, fr * 0.2126 + fg * 0.7152 + fb * 0.0722);
       const hn = Math.max(1e-4, hc.r * 0.2126 + hc.g * 0.7152 + hc.b * 0.0722);
-      const sky = 0.78, fire = 0.32 * flick;
-      worldFx.renderer.setLighting(
-        (hc.r / hn) * sky + (fr / fn) * fire,
-        (hc.g / hn) * sky + (fg / fn) * fire,
-        (hc.b / hn) * sky + (fb / fn) * fire,
-        (fr / fn) * 1.5, (fg / fn) * 1.5, (fb / fn) * 1.5
-      );
+      // Dust cards: ambient (sky + firelight) everywhere, plus the key light on their lit side
+      const sky = 0.3, fire = 0.18 * flick;
+      const amb = particleLightTmp.amb, key = particleLightTmp.key, dir = particleLightTmp.dir, glint = particleLightTmp.glint;
+      amb[0] = (hc.r / hn) * sky + (fr / fn) * fire;
+      amb[1] = (hc.g / hn) * sky + (fg / fn) * fire;
+      amb[2] = (hc.b / hn) * sky + (fb / fn) * fire;
+      const kc = keyLight.color;
+      const kn = Math.max(1e-4, kc.r * 0.2126 + kc.g * 0.7152 + kc.b * 0.0722);
+      key[0] = (kc.r / kn) * 0.82; key[1] = (kc.g / kn) * 0.82; key[2] = (kc.b / kn) * 0.82;
+      const kp = keyLight.position, kt = keyLight.target.position;
+      dir[0] = kp.x - kt.x; dir[1] = kp.y - kt.y; dir[2] = kp.z - kt.z;
+      glint[0] = (fr / fn) * 1.5; glint[1] = (fg / fn) * 1.5; glint[2] = (fb / fn) * 1.5;
+      worldFx.setLighting(amb, key, dir, glint);
     }
+    const particleLightTmp = { amb: [0, 0, 0], key: [0, 0, 0], dir: [0, 1, 0], glint: [0, 0, 0] };
 
     function animate() {
       if (!navigator.webdriver && !manualStepMode) {
