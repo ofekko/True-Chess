@@ -21,7 +21,7 @@ export const MARBLE_INTERIOR_LOOKS: Record<'w' | 'b', MarbleInteriorLook> = {
   // Fresh Carrara-like white: warm white with soft grey veins
   w: { base: 0xf3efe7, vein: 0x8d8a86, cloud: 0xe2ddd4, veinStrength: 0.75, roughness: 0.62 },
   // Dark charcoal (Nero-like) with pale grey-white veins
-  b: { base: 0x2b2b2e, vein: 0xb9b6b0, cloud: 0x3a3a3e, veinStrength: 0.8, roughness: 0.58 },
+  b: { base: 0x1b1c20, vein: 0x9fa2a8, cloud: 0x2a2b30, veinStrength: 0.55, roughness: 0.6 },
 };
 
 function vec3(hex: number): string {
