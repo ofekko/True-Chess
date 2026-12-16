@@ -19,6 +19,7 @@ import {
   createChunkState,
   createSeededRng,
   launchChunk,
+  sizeSpeedFactor,
   supportHalfHeight,
   type ChunkState,
   type Vec3,
@@ -127,7 +128,12 @@ test('cut faces close the chunks: no more open edges than the source mesh had', 
 
 function launchAll(seed: number, centers: Vec3[], impact: Vec3, dir: [number, number]): ChunkState[] {
   const rng = createSeededRng(seed);
-  return centers.map((c) => createChunkState(c, [0.02, 0.025, 0.02], [0, 0, 0, 1], launchChunk({ center: c, impact, direction: dir }, rng)));
+  return centers.map((c) => {
+    // Mixed chunk sizes like a real fracture: a few large base pieces, many small ones (bbox diagonal 0.04-0.2 m)
+    const size = 0.04 + 0.16 * rng() * rng();
+    const h = size / (2 * Math.sqrt(3));
+    return createChunkState(c, [h, h, h], [0, 0, 0, 1], launchChunk({ center: c, impact, direction: dir, size }, rng));
+  });
 }
 
 function sampleCenters(seed: number, n = 14): Vec3[] {
@@ -154,42 +160,50 @@ test('chunk physics is deterministic for a seed and frame-rate independent', () 
   }
 });
 
-test('chunks fly mostly backward from the hit, faster near the impact, with modest lift (not an explosion)', () => {
+test('launch: backward spray within a ~40 deg fan, faster near the impact and for small chunks', () => {
   const dir: [number, number] = [0.6, -0.8];
-  const impact: Vec3 = [-0.6 * 0.14, 0.95, 0.8 * 0.14];
-  let along = 0;
-  let lateral = 0;
-  let forwardCount = 0;
-  let total = 0;
+  const impact: Vec3 = [-0.6 * 0.09, 0.95, 0.8 * 0.09];
+  const along: number[] = [];
+  const lateral: number[] = [];
   for (let s = 1; s <= 20; s++) {
     const centers = sampleCenters(s);
     const chunks = launchAll(s * 31, centers, impact, dir);
     for (const ch of chunks) {
-      const sp = Math.hypot(ch.v[0], ch.v[1], ch.v[2]);
-      assert.ok(sp < 2.2, 'subtle launch speed');
-      assert.ok(ch.v[1] > 0 && ch.v[1] < 0.8, 'small upward lift');
+      const sp = Math.hypot(ch.v[0], ch.v[2]);
+      assert.ok(sp > 0.6 && sp < 3.2, 'launch speed ' + sp.toFixed(2) + ' (spray, not an explosion)');
+      assert.ok(ch.v[1] > 0.3 && ch.v[1] < 1.3, 'some lift');
+      const fan = Math.abs(Math.atan2(-ch.v[0] * dir[1] + ch.v[2] * dir[0], ch.v[0] * dir[0] + ch.v[2] * dir[1]));
+      assert.ok(fan <= (40 * Math.PI) / 180 + 1e-9, 'fan ' + (fan * 57.3).toFixed(1) + ' deg');
     }
     const starts = chunks.map((c) => [...c.p] as Vec3);
-    simulate(chunks, 1.2);
+    simulate(chunks, 2.0);
     chunks.forEach((c, i) => {
       const dx = c.p[0] - starts[i][0];
       const dz = c.p[2] - starts[i][2];
-      const a = dx * dir[0] + dz * dir[1];
-      along += a;
-      lateral += Math.abs(-dx * dir[1] + dz * dir[0]);
-      if (a > 0) forwardCount++;
-      total++;
-      assert.ok(Math.hypot(dx, dz) < 0.6, 'chunks stay near the square');
+      along.push(dx * dir[0] + dz * dir[1]);
+      lateral.push(Math.abs(-dx * dir[1] + dz * dir[0]));
     });
   }
-  assert.ok(along > 0, 'net motion along the hit direction');
-  assert.ok(along > lateral * 1.5, `backward bias dominates lateral spread (${along.toFixed(2)} vs ${lateral.toFixed(2)})`);
-  assert.ok(forwardCount / total > 0.85, `${forwardCount}/${total} chunks moved away from the attacker`);
+  assert.ok(lateral.some((l) => l > 0.1), 'chunks fan out sideways');
+  assert.ok(along.every((a) => a > 0), 'every chunk moves away from the attacker');
+  assert.ok(Math.max(...along) < 2.0, 'max travel ' + Math.max(...along).toFixed(2) + ' m (spray, not an explosion)');
 
-  // Velocity falls off with distance from the impact point
+  // Velocity falls off with distance from the impact point, and small chunks fly faster
   const near = launchChunk({ center: [impact[0] + 0.01, impact[1], impact[2]], impact, direction: dir }, () => 0.5);
   const far = launchChunk({ center: [impact[0] + 0.3, impact[1] + 0.2, impact[2]], impact, direction: dir }, () => 0.5);
-  assert.ok(Math.hypot(near.v[0], near.v[2]) > Math.hypot(far.v[0], far.v[2]) * 1.8);
+  assert.ok(Math.hypot(near.v[0], near.v[2]) > Math.hypot(far.v[0], far.v[2]) * 1.3);
+  const small = launchChunk({ center: [0, 1, 0], impact, direction: dir, size: 0.04 }, () => 0.5);
+  const big = launchChunk({ center: [0, 1, 0], impact, direction: dir, size: 0.2 }, () => 0.5);
+  assert.ok(Math.hypot(small.v[0], small.v[2]) > Math.hypot(big.v[0], big.v[2]) * 1.4);
+  assert.equal(sizeSpeedFactor(undefined), 1);
+});
+
+test('chunks thrown past the board edge drop and shrink out instead of hovering', () => {
+  const c = createChunkState([1.45, 0.9, 0], [0.02, 0.02, 0.02], [0, 0, 0, 1], { v: [1.5, 0.5, 0], w: [0, 0, 0] });
+  const sim = new ChunkSimulator();
+  for (let i = 0; i < 60 * 3 && !c.done; i++) sim.advance([c], 1 / 60, 0.775);
+  assert.ok(c.done, 'finished');
+  assert.ok(c.p[1] < 0.775, 'fell below the board level');
 });
 
 test('chunks bounce, settle on the board, then shrink out and finish', () => {
@@ -199,7 +213,7 @@ test('chunks bounce, settle on the board, then shrink out and finish', () => {
   let settledSeen = false;
   const tEnd = DEFAULT_FRACTURE_TUNING.maxLife + DEFAULT_FRACTURE_TUNING.shrinkDuration + 0.1;
   for (let i = 0; i < Math.round(tEnd * 60); i++) {
-    sim.advance(chunks, 1 / 60, 0.775);
+    sim.advance(chunks, 1 / 60, 0.775, [], { ...DEFAULT_FRACTURE_TUNING, groundHalfExtent: 100 });
     for (const c of chunks) {
       if (c.done) continue;
       minBottom = Math.min(minBottom, c.p[1] - supportHalfHeight(c.q, c.half, c.scale));
@@ -209,6 +223,60 @@ test('chunks bounce, settle on the board, then shrink out and finish', () => {
   assert.ok(minBottom > 0.775 - 1e-3, 'never sinks through the board');
   assert.ok(settledSeen, 'chunks come to rest');
   assert.ok(chunks.every((c) => c.done && c.scale === 0), 'all chunks shrink out and finish');
+});
+
+test('real fractured pieces: chunks come to rest 0.5-1 m back along the hit, fanned within ~40 deg (sides 0.1-0.35 m)', async () => {
+  const sources = await sourcesPromise;
+  const GY = 0.775;
+  const S = 0.34;
+  const along: number[] = [];
+  const lateral: number[] = [];
+  const angle: number[] = [];
+  for (const t of ['pawn', 'rook', 'knight', 'bishop', 'queen'] as const) {
+    for (let k = 0; k < 4; k++) {
+      const scene = new THREE.Scene();
+      let seed = 7 + k * 13 + t.length;
+      const system = new MarbleFractureSystem({
+        scene,
+        groundY: GY,
+        runner: (req) => Promise.resolve(fractureArrays(req)),
+        random: () => ((seed = (seed * 16807) % 2147483647) / 2147483647),
+      });
+      const sq = new THREE.Vector3(0.17, GY, -0.17);
+      const ang = k * 1.6;
+      const dir: [number, number] = [Math.sin(ang), Math.cos(ang)];
+      const frame = new THREE.Matrix4().compose(sq, new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.atan2(-dir[0], -dir[1])), new THREE.Vector3(S, S, S));
+      const impact: Vec3 = [sq.x - dir[0] * 0.087, GY + 0.2, sq.z - dir[1] * 0.087];
+      const local = new THREE.Vector3(...impact).applyMatrix4(frame.clone().invert());
+      const h = system.prepare(sources[t], [local.x, local.y, local.z], 0.3);
+      await new Promise((r) => setTimeout(r, 0));
+      assert.ok(system.trigger(h, { outerMaterial: new THREE.MeshBasicMaterial(), color: 'w', frame, impactWorld: impact, direction: dir }));
+      const rest = new Map<number, Vec3>();
+      for (let i = 0; i < 60 * 4 && system.activeCount; i++) {
+        system.step(1 / 60);
+        system.debugChunks().forEach((c, idx) => {
+          if (c.settled && !rest.has(idx)) rest.set(idx, c.p);
+        });
+      }
+      for (const p of rest.values()) {
+        const ox = p[0] - sq.x;
+        const oz = p[2] - sq.z;
+        const a = ox * dir[0] + oz * dir[1];
+        const l = -ox * dir[1] + oz * dir[0];
+        along.push(a);
+        lateral.push(Math.abs(l));
+        angle.push(Math.abs(Math.atan2(l, a)));
+      }
+      system.dispose();
+    }
+  }
+  const q = (a: number[], f: number) => [...a].sort((x, y) => x - y)[Math.floor((a.length - 1) * f)];
+  assert.ok(along.length > 100);
+  assert.ok(along.every((a) => a > 0), 'every chunk lands behind the piece, away from the attacker');
+  assert.ok(q(along, 0.5) >= 0.5 && q(along, 0.5) <= 1.0, 'median travel ' + q(along, 0.5).toFixed(2));
+  assert.ok(q(along, 0.95) < 1.6, 'p95 travel ' + q(along, 0.95).toFixed(2));
+  assert.ok(q(lateral, 0.5) >= 0.1 && q(lateral, 0.5) <= 0.35, 'median side spread ' + q(lateral, 0.5).toFixed(2));
+  assert.ok(q(angle, 0.9) <= (42 * Math.PI) / 180, 'p90 fan angle ' + ((q(angle, 0.9) * 180) / Math.PI).toFixed(1));
 });
 
 test('fracture system caps live chunks, disposes geometry and falls back when not ready', async () => {

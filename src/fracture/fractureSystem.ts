@@ -284,7 +284,7 @@ export class MarbleFractureSystem {
       mesh.quaternion.copy(frameQuat);
       mesh.scale.setScalar(s);
       const p: Vec3 = [center.x, center.y, center.z];
-      const launch = launchChunk({ center: p, impact: input.impactWorld, direction: input.direction }, rng, this.tuning);
+      const launch = launchChunk({ center: p, impact: input.impactWorld, direction: input.direction, size: size.length() * s }, rng, this.tuning);
       const state = createChunkState(
         p,
         [size.x * 0.5 * s, size.y * 0.5 * s, size.z * 0.5 * s],

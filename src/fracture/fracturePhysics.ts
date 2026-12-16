@@ -19,8 +19,15 @@ export interface FractureTuning {
   baseSpeed: number;
   /** Distance (m) over which the impact speed falls off (exp(-d / falloff)). */
   falloffDistance: number;
-  /** 0..1: how much of the launch direction follows the hit direction vs. radial spread. */
-  backwardBias: number;
+  /** Fan around the hit direction: radial share (0..1) and random jitter, clamped to ±maxFan (rad). */
+  radialFanShare: number;
+  fanJitter: number;
+  maxFan: number;
+  /** Chunk size (bbox diagonal, m) that gets exactly the nominal speed; smaller chunks fly faster. */
+  referenceChunkSize: number;
+  sizeSpeedExponent: number;
+  sizeSpeedMin: number;
+  sizeSpeedMax: number;
   liftMin: number;
   liftMax: number;
   spinMax: number;
@@ -34,26 +41,38 @@ export interface FractureTuning {
   holdAfterSettle: number;
   maxLife: number;
   shrinkDuration: number;
+  /** Half extent (m) of the board surface around the origin; past it there is no floor and chunks drop. */
+  groundHalfExtent: number;
+  /** How far below the board a dropped chunk falls before it shrinks out (m). */
+  dropDepth: number;
 }
 
 export const DEFAULT_FRACTURE_TUNING: FractureTuning = {
   gravity: 9.8,
   impactSpeed: 1.05,
-  baseSpeed: 0.22,
-  falloffDistance: 0.11,
-  backwardBias: 0.72,
-  liftMin: 0.25,
-  liftMax: 0.75,
-  spinMax: 7,
-  restitution: 0.3,
-  groundFriction: 7,
-  angularGroundDamping: 9,
+  baseSpeed: 0.85,
+  falloffDistance: 0.16,
+  radialFanShare: 0.45,
+  fanJitter: (24 * Math.PI) / 180,
+  maxFan: (40 * Math.PI) / 180,
+  referenceChunkSize: 0.09,
+  sizeSpeedExponent: 0.4,
+  sizeSpeedMin: 0.75,
+  sizeSpeedMax: 1.3,
+  liftMin: 0.6,
+  liftMax: 1.15,
+  spinMax: 12,
+  restitution: 0.38,
+  groundFriction: 2.4,
+  angularGroundDamping: 5,
   settleSpeed: 0.05,
   settleSpin: 0.6,
   settleTime: 0.12,
-  holdAfterSettle: 0.75,
-  maxLife: 2.8,
+  holdAfterSettle: 0.8,
+  maxLife: 3.4,
   shrinkDuration: 0.5,
+  groundHalfExtent: 1.5,
+  dropDepth: 0.25,
 };
 
 /** mulberry32: small seeded PRNG so a capture's launch is reproducible from its seed. */
@@ -96,9 +115,26 @@ export interface LaunchInput {
   impact: Vec3;
   /** Horizontal hit direction (attacker -> captured); normalised internally. */
   direction: [number, number];
+  /** Chunk size (bounding-box diagonal, m); smaller chunks are thrown faster. */
+  size?: number;
 }
 
-/** Initial linear + angular velocity of one chunk. Mostly along the hit direction, falling off with distance. */
+function wrapAngle(a: number): number {
+  return Math.atan2(Math.sin(a), Math.cos(a));
+}
+
+/** Speed multiplier from chunk size: (reference / size)^exponent, clamped. */
+export function sizeSpeedFactor(size: number | undefined, tuning: FractureTuning = DEFAULT_FRACTURE_TUNING): number {
+  if (!(size && size > 0)) return 1;
+  const f = Math.pow(tuning.referenceChunkSize / size, tuning.sizeSpeedExponent);
+  return Math.min(tuning.sizeSpeedMax, Math.max(tuning.sizeSpeedMin, f));
+}
+
+/**
+ * Initial linear + angular velocity of one chunk: a backward spray along the hit direction, fanned up to
+ * ±maxFan (partly by the chunk's side of the impact, partly random), speed falling off with distance from
+ * the impact and rising for small chunks, with some lift and spin.
+ */
 export function launchChunk(input: LaunchInput, rng: () => number, tuning: FractureTuning = DEFAULT_FRACTURE_TUNING): { v: Vec3; w: Vec3 } {
   const dl = Math.hypot(input.direction[0], input.direction[1]) || 1;
   const dx = input.direction[0] / dl;
@@ -108,19 +144,17 @@ export function launchChunk(input: LaunchInput, rng: () => number, tuning: Fract
   const rz = input.center[2] - input.impact[2];
   const dist = Math.hypot(rx, ry, rz);
   const rh = Math.hypot(rx, rz);
-  // Radial (horizontal) spread away from the impact; fall back to the hit direction at the impact itself
-  const radX = rh > 1e-6 ? rx / rh : dx;
-  const radZ = rh > 1e-6 ? rz / rh : dz;
-  const lateral = (rng() - 0.5) * 0.5;
-  const b = tuning.backwardBias;
-  let ux = dx * b + radX * (1 - b) + -dz * lateral;
-  let uz = dz * b + radZ * (1 - b) + dx * lateral;
-  const ul = Math.hypot(ux, uz) || 1;
-  ux /= ul;
-  uz /= ul;
+  const baseAngle = Math.atan2(dx, dz);
+  const radialOffset = rh > 1e-6 ? wrapAngle(Math.atan2(rx, rz) - baseAngle) : 0;
+  const fan = Math.max(
+    -tuning.maxFan,
+    Math.min(tuning.maxFan, radialOffset * tuning.radialFanShare + (rng() * 2 - 1) * tuning.fanJitter)
+  );
+  const ux = Math.sin(baseAngle + fan);
+  const uz = Math.cos(baseAngle + fan);
   const falloff = Math.exp(-dist / Math.max(1e-4, tuning.falloffDistance));
-  const speed = (tuning.baseSpeed + tuning.impactSpeed * falloff) * (0.8 + 0.4 * rng());
-  const lift = (tuning.liftMin + (tuning.liftMax - tuning.liftMin) * rng()) * (0.45 + 0.55 * falloff);
+  const speed = (tuning.baseSpeed + tuning.impactSpeed * falloff) * sizeSpeedFactor(input.size, tuning) * (0.85 + 0.3 * rng());
+  const lift = (tuning.liftMin + (tuning.liftMax - tuning.liftMin) * rng()) * (0.6 + 0.4 * falloff);
   // Random spin axis, magnitude grows with the hit strength
   let ax = rng() * 2 - 1;
   let ay = rng() * 2 - 1;
@@ -129,7 +163,7 @@ export function launchChunk(input: LaunchInput, rng: () => number, tuning: Fract
   ax /= al;
   ay /= al;
   az /= al;
-  const spin = tuning.spinMax * (0.25 + 0.75 * rng()) * (0.35 + 0.65 * falloff);
+  const spin = tuning.spinMax * (0.3 + 0.7 * rng()) * (0.5 + 0.5 * falloff);
   return { v: [ux * speed, lift, uz * speed], w: [ax * spin, ay * spin, az * spin] };
 }
 
@@ -215,7 +249,10 @@ export function stepChunk(c: ChunkState, dt: number, groundY: number, obstacles:
     const support = supportHalfHeight(c.q, c.half, c.scale);
     const bottom = c.p[1] - support;
     let onGround = false;
-    if (bottom <= groundY + 1e-4) {
+    // Past the board's edge there is no floor: the chunk drops and shrinks out once it is below the board
+    const overBoard = Math.abs(c.p[0]) <= tuning.groundHalfExtent && Math.abs(c.p[2]) <= tuning.groundHalfExtent;
+    if (!overBoard && c.p[1] < groundY - tuning.dropDepth) c.age = Math.max(c.age, tuning.maxLife);
+    if (overBoard && bottom <= groundY + 1e-4) {
       c.p[1] += groundY - bottom;
       onGround = true;
       if (c.v[1] < 0) {
