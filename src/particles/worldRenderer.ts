@@ -156,7 +156,10 @@ export class WorldParticleRenderer {
   drawn = 0;
   private atlas: THREE.Texture | null = null;
 
-  constructor(private readonly engine: ParticleEngine, groundY: number) {
+  private readonly engine: ParticleEngine;
+
+  constructor(engine: ParticleEngine, groundY: number) {
+    this.engine = engine;
     const cap = engine.pool.capacity;
     this.iPos = new Float32Array(cap * 3);
     this.iColor = new Float32Array(cap * 3);

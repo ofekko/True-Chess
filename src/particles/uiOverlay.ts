@@ -9,6 +9,13 @@ import { EmitterAccumulator, ParticleEngine, createEmitParams, resetEmitParams }
 import { UI_PRESETS } from './presets.ts';
 import { sampleCurve } from './curves.ts';
 import type { ParticleQuality } from './adaptiveDensity.ts';
+import { ATLAS_COLS, ATLAS_ROWS, atlasFrame, cardRotation, CARD_SIZE_SCALE } from './cardMath.ts';
+import { PALETTE } from './presets.ts';
+
+const ATLAS_URL = new URL('./assets/smoke-atlas.webp', import.meta.url).href;
+/** Specks at least this radius (CSS px) draw as a gold-tinted smoke frame, like the world dust; smaller ones stay dots. */
+const SPRITE_MIN_RADIUS = 1.2;
+const SPRITE_CELL = 48;
 
 export const UI_PARTICLE_CAPACITY = 384;
 const INTERACTIVE = 'button, [role="switch"], [role="tab"], select, input[type="checkbox"], a[href], .hud-btn';
@@ -34,6 +41,9 @@ export class UiParticleLayer {
   private hoverEl: Element | null = null;
   private readonly fillCache = new Map<number, string>();
   private readonly scrollTops = new WeakMap<Element, number>();
+  /** The smoke atlas pre-tinted to the UI gold once loaded (null until then: specks draw as dots). */
+  private sprite: HTMLCanvasElement | null = null;
+  private spriteRequested = false;
   readonly counts: Record<string, number> = {};
 
   get quality(): ParticleQuality {
@@ -233,6 +243,26 @@ export class UiParticleLayer {
     return s;
   }
 
+  private loadSprite(): void {
+    if (this.spriteRequested || typeof Image === 'undefined' || typeof document === 'undefined') return;
+    this.spriteRequested = true;
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = ATLAS_COLS * SPRITE_CELL;
+      c.height = ATLAS_ROWS * SPRITE_CELL;
+      const g = c.getContext('2d');
+      if (!g) return;
+      g.drawImage(img, 0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'source-in';
+      const [r, gg, b] = PALETTE.uiGoldBright;
+      g.fillStyle = 'rgb(' + Math.round(r * 255) + ',' + Math.round(gg * 255) + ',' + Math.round(b * 255) + ')';
+      g.fillRect(0, 0, c.width, c.height);
+      this.sprite = c;
+    };
+    img.src = ATLAS_URL;
+  }
+
   private clearCanvas(): void {
     if (this.ctx && this.canvas) this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
   }
@@ -247,6 +277,8 @@ export class UiParticleLayer {
     ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
     ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
     let additive = -1;
+    const sprite = this.sprite;
+    if (!sprite) this.loadSprite();
     for (let i = 0; i < pool.count; i++) {
       const t = pool.t(i);
       const a = pool.alpha[i] * sampleCurve(pool.alphaCurve[i], t);
@@ -261,6 +293,19 @@ export class UiParticleLayer {
       const vx = pool.vel[i3], vy = pool.vel[i3 + 1];
       // Light motion blur: stretch along velocity (about 12 ms of travel), conserve brightness
       const stretch = Math.min(rad * 3, Math.hypot(vx, vy) * 0.012);
+      if (sprite && !add && rad >= SPRITE_MIN_RADIUS) {
+        // Same smoke frames as the board dust, spun slowly; drawn larger since a puff fills ~60% of its cell
+        const seed = pool.seed[i];
+        const f = atlasFrame(seed);
+        const half = rad * CARD_SIZE_SCALE * 1.3;
+        const rot = cardRotation(seed, pool.age[i]);
+        const c = Math.cos(rot) * this.dpr, sn = Math.sin(rot) * this.dpr;
+        ctx.setTransform(c, sn, -sn, c, pool.pos[i3] * this.dpr, pool.pos[i3 + 1] * this.dpr);
+        ctx.globalAlpha = Math.min(1, a * 1.25);
+        ctx.drawImage(sprite, (f % ATLAS_COLS) * SPRITE_CELL, Math.floor(f / ATLAS_COLS) * SPRITE_CELL, SPRITE_CELL, SPRITE_CELL, -half, -half, half * 2, half * 2);
+        ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+        continue;
+      }
       ctx.globalAlpha = Math.min(1, a * Math.sqrt(rad / (rad + stretch)));
       ctx.fillStyle = this.fillFor(pool.col[i3], pool.col[i3 + 1], pool.col[i3 + 2]);
       ctx.beginPath();

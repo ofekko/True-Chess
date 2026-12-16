@@ -25,7 +25,10 @@ export class GritRenderer {
   near = GRIT_LOD_NEAR;
   drawn = 0;
 
-  constructor(private readonly engine: ParticleEngine) {
+  private readonly engine: ParticleEngine;
+
+  constructor(engine: ParticleEngine) {
+    this.engine = engine;
     // A squashed octahedron reads as a chipped flake of stone at this size; 8 triangles per shard
     this.geometry = new THREE.OctahedronGeometry(0.5, 0);
     this.geometry.scale(1, 0.55, 0.8);
