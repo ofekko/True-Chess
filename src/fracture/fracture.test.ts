@@ -1,0 +1,272 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import {
+  MAX_CHUNKS_PER_CAPTURE,
+  MAX_REQUESTED_FRAGMENTS,
+  MIN_REQUESTED_FRAGMENTS,
+  capChunks,
+  fractureArrays,
+  fragmentCountForSeed,
+  type FractureRequest,
+  type FractureSourceArrays,
+} from './fractureCore.ts';
+import {
+  ChunkSimulator,
+  DEFAULT_FRACTURE_TUNING,
+  createChunkState,
+  createSeededRng,
+  launchChunk,
+  supportHalfHeight,
+  type ChunkState,
+  type Vec3,
+} from './fracturePhysics.ts';
+import { MAX_ACTIVE_CHUNKS, MarbleFractureSystem, buildFractureSource } from './fractureSystem.ts';
+
+const TYPES = ['pawn', 'rook', 'knight', 'bishop', 'queen', 'king'] as const;
+
+async function loadMarbleSources(): Promise<Record<string, FractureSourceArrays>> {
+  const buf = fs.readFileSync(new URL('../../public/assets/glb/marble_pieces.glb', import.meta.url));
+  const ab = buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
+  const gltf = await new Promise<{ scene: THREE.Group }>((res, rej) => new GLTFLoader().parse(ab, '', res as never, rej));
+  const out: Record<string, FractureSourceArrays> = {};
+  for (const t of TYPES) {
+    const node = gltf.scene.getObjectByName(t);
+    assert.ok(node, `marble_pieces.glb has ${t}`);
+    const holder = new THREE.Group();
+    holder.add(node.clone());
+    const src = buildFractureSource(holder);
+    assert.ok(src, `fracture source for ${t}`);
+    out[t] = src;
+  }
+  return out;
+}
+
+const sourcesPromise = loadMarbleSources();
+
+function request(src: FractureSourceArrays, seed: number, id = 1): FractureRequest {
+  return { id, seed, fragmentCount: fragmentCountForSeed(seed), impactPoint: [0, 0.45, 0.25], impactRadius: 0.25, ...src };
+}
+
+/** Edges shared by exactly two triangles (after welding positions) => closed surface. */
+function openEdgeCount(positions: Float32Array, index: Uint32Array): number {
+  const key = (i: number) => `${positions[i * 3].toFixed(5)},${positions[i * 3 + 1].toFixed(5)},${positions[i * 3 + 2].toFixed(5)}`;
+  const ids = new Map<string, number>();
+  const id = (i: number) => {
+    const k = key(i);
+    let v = ids.get(k);
+    if (v === undefined) {
+      v = ids.size;
+      ids.set(k, v);
+    }
+    return v;
+  };
+  const edges = new Map<string, number>();
+  for (let t = 0; t < index.length; t += 3) {
+    const a = id(index[t]);
+    const b = id(index[t + 1]);
+    const c = id(index[t + 2]);
+    for (const [u, v] of [[a, b], [b, c], [c, a]]) {
+      if (u === v) continue;
+      const k = u < v ? `${u}-${v}` : `${v}-${u}`;
+      edges.set(k, (edges.get(k) ?? 0) + 1);
+    }
+  }
+  let open = 0;
+  for (const n of edges.values()) if (n === 1) open++;
+  return open;
+}
+
+test('requested fragment count is seeded and within 8..13; per-capture cap keeps the largest chunks', () => {
+  for (let s = 0; s < 200; s++) {
+    const n = fragmentCountForSeed(s * 7919 + 13);
+    assert.ok(n >= MIN_REQUESTED_FRAGMENTS && n <= MAX_REQUESTED_FRAGMENTS);
+  }
+  const many = Array.from({ length: 30 }, (_, i) => ({ index: new Uint32Array(3 * (i + 1)) }));
+  const capped = capChunks(many);
+  assert.equal(capped.length, MAX_CHUNKS_PER_CAPTURE);
+  assert.equal(Math.min(...capped.map((c) => c.index.length)), 3 * 11);
+});
+
+test('marble pieces fracture into 8..20 capped chunks, deterministic per seed and different across seeds', async () => {
+  const sources = await sourcesPromise;
+  for (const t of TYPES) {
+    const a = fractureArrays(request(sources[t], 1234));
+    const b = fractureArrays(request(sources[t], 1234));
+    const c = fractureArrays(request(sources[t], 98765));
+    assert.ok(a.ok, `${t}: ${a.error}`);
+    assert.ok(a.chunks.length >= 8 && a.chunks.length <= MAX_CHUNKS_PER_CAPTURE, `${t}: ${a.chunks.length} chunks`);
+    assert.equal(a.chunks.length, b.chunks.length);
+    assert.deepEqual(a.chunks.map((k) => k.center), b.chunks.map((k) => k.center));
+    assert.notDeepEqual(a.chunks.map((k) => k.center), c.chunks.map((k) => k.center));
+    for (const k of a.chunks) {
+      assert.ok(k.index.length > k.outerIndexCount, `${t}: chunk has capped cut faces`);
+      assert.equal(k.index.length % 3, 0);
+      for (const v of k.positions) assert.ok(Number.isFinite(v));
+    }
+    // Uneven sizes: largest chunk clearly bigger than the smallest
+    const sizes = a.chunks.map((k) => k.index.length).sort((x, y) => x - y);
+    assert.ok(sizes[sizes.length - 1] > sizes[0] * 1.5, `${t}: uneven chunk sizes`);
+  }
+});
+
+test('cut faces close the chunks: no more open edges than the source mesh had', async () => {
+  const sources = await sourcesPromise;
+  for (const t of TYPES) {
+    const src = sources[t];
+    const srcOpen = openEdgeCount(src.positions, src.index);
+    const r = fractureArrays(request(src, 4242));
+    assert.ok(r.ok);
+    let open = 0;
+    for (const k of r.chunks) open += openEdgeCount(k.positions, k.index);
+    assert.ok(open <= srcOpen + 4, `${t}: chunks open edges ${open} vs source ${srcOpen}`);
+  }
+});
+
+function launchAll(seed: number, centers: Vec3[], impact: Vec3, dir: [number, number]): ChunkState[] {
+  const rng = createSeededRng(seed);
+  return centers.map((c) => createChunkState(c, [0.02, 0.025, 0.02], [0, 0, 0, 1], launchChunk({ center: c, impact, direction: dir }, rng)));
+}
+
+function sampleCenters(seed: number, n = 14): Vec3[] {
+  const rng = createSeededRng(seed);
+  return Array.from({ length: n }, () => [(rng() - 0.5) * 0.18, 0.8 + rng() * 0.4, (rng() - 0.5) * 0.18] as Vec3);
+}
+
+function simulate(chunks: ChunkState[], seconds: number, fps = 60): void {
+  const sim = new ChunkSimulator();
+  for (let i = 0; i < Math.round(seconds * fps); i++) sim.advance(chunks, 1 / fps, 0.775);
+}
+
+test('chunk physics is deterministic for a seed and frame-rate independent', () => {
+  const centers = sampleCenters(7);
+  const a = launchAll(99, centers, [0, 1, 0.12], [0, -1]);
+  const b = launchAll(99, centers, [0, 1, 0.12], [0, -1]);
+  const c = launchAll(99, centers, [0, 1, 0.12], [0, -1]);
+  simulate(a, 0.6, 60);
+  simulate(b, 0.6, 60);
+  simulate(c, 0.6, 144);
+  assert.deepEqual(a.map((s) => s.p), b.map((s) => s.p));
+  for (let i = 0; i < a.length; i++) {
+    for (let k = 0; k < 3; k++) assert.ok(Math.abs(a[i].p[k] - c[i].p[k]) < 0.01, 'fps independent');
+  }
+});
+
+test('chunks fly mostly backward from the hit, faster near the impact, with modest lift (not an explosion)', () => {
+  const dir: [number, number] = [0.6, -0.8];
+  const impact: Vec3 = [-0.6 * 0.14, 0.95, 0.8 * 0.14];
+  let along = 0;
+  let lateral = 0;
+  let forwardCount = 0;
+  let total = 0;
+  for (let s = 1; s <= 20; s++) {
+    const centers = sampleCenters(s);
+    const chunks = launchAll(s * 31, centers, impact, dir);
+    for (const ch of chunks) {
+      const sp = Math.hypot(ch.v[0], ch.v[1], ch.v[2]);
+      assert.ok(sp < 2.2, 'subtle launch speed');
+      assert.ok(ch.v[1] > 0 && ch.v[1] < 0.8, 'small upward lift');
+    }
+    const starts = chunks.map((c) => [...c.p] as Vec3);
+    simulate(chunks, 1.2);
+    chunks.forEach((c, i) => {
+      const dx = c.p[0] - starts[i][0];
+      const dz = c.p[2] - starts[i][2];
+      const a = dx * dir[0] + dz * dir[1];
+      along += a;
+      lateral += Math.abs(-dx * dir[1] + dz * dir[0]);
+      if (a > 0) forwardCount++;
+      total++;
+      assert.ok(Math.hypot(dx, dz) < 0.6, 'chunks stay near the square');
+    });
+  }
+  assert.ok(along > 0, 'net motion along the hit direction');
+  assert.ok(along > lateral * 1.5, `backward bias dominates lateral spread (${along.toFixed(2)} vs ${lateral.toFixed(2)})`);
+  assert.ok(forwardCount / total > 0.85, `${forwardCount}/${total} chunks moved away from the attacker`);
+
+  // Velocity falls off with distance from the impact point
+  const near = launchChunk({ center: [impact[0] + 0.01, impact[1], impact[2]], impact, direction: dir }, () => 0.5);
+  const far = launchChunk({ center: [impact[0] + 0.3, impact[1] + 0.2, impact[2]], impact, direction: dir }, () => 0.5);
+  assert.ok(Math.hypot(near.v[0], near.v[2]) > Math.hypot(far.v[0], far.v[2]) * 1.8);
+});
+
+test('chunks bounce, settle on the board, then shrink out and finish', () => {
+  const chunks = launchAll(5, sampleCenters(5), [0, 1, 0.1], [0, -1]);
+  const sim = new ChunkSimulator();
+  let minBottom = Infinity;
+  let settledSeen = false;
+  const tEnd = DEFAULT_FRACTURE_TUNING.maxLife + DEFAULT_FRACTURE_TUNING.shrinkDuration + 0.1;
+  for (let i = 0; i < Math.round(tEnd * 60); i++) {
+    sim.advance(chunks, 1 / 60, 0.775);
+    for (const c of chunks) {
+      if (c.done) continue;
+      minBottom = Math.min(minBottom, c.p[1] - supportHalfHeight(c.q, c.half, c.scale));
+      if (c.settled) settledSeen = true;
+    }
+  }
+  assert.ok(minBottom > 0.775 - 1e-3, 'never sinks through the board');
+  assert.ok(settledSeen, 'chunks come to rest');
+  assert.ok(chunks.every((c) => c.done && c.scale === 0), 'all chunks shrink out and finish');
+});
+
+test('fracture system caps live chunks, disposes geometry and falls back when not ready', async () => {
+  const sources = await sourcesPromise;
+  let created = 0;
+  let disposed = 0;
+  const scene = new THREE.Scene();
+  const origAdd = scene.add.bind(scene);
+  scene.add = ((...objs: THREE.Object3D[]) => {
+    for (const o of objs) {
+      created++;
+      (o as THREE.Mesh).geometry.addEventListener('dispose', () => {
+        disposed++;
+      });
+    }
+    return origAdd(...objs);
+  }) as typeof scene.add;
+  let seed = 10;
+  const system = new MarbleFractureSystem({
+    scene,
+    groundY: 0.775,
+    runner: (req) => Promise.resolve(fractureArrays(req)),
+    random: () => ((seed = (seed * 16807) % 2147483647) / 2147483647),
+  });
+  const outer = new THREE.MeshStandardMaterial();
+  const frame = new THREE.Matrix4().compose(new THREE.Vector3(0.3, 0.775, -0.2), new THREE.Quaternion(), new THREE.Vector3(0.36, 0.36, 0.36));
+  const input = { outerMaterial: outer, color: 'w' as const, frame, impactWorld: [0.3, 0.95, -0.15] as Vec3, direction: [0, -1] as [number, number] };
+
+  // Not ready yet -> caller must use the simple shard effect
+  const early = system.prepare(sources.pawn, [0, 0.45, 0.2], 0.2);
+  assert.equal(system.trigger(early, input), false);
+
+  for (let i = 0; i < 12; i++) {
+    const h = system.prepare(sources[TYPES[i % TYPES.length]], [0, 0.45, 0.2], 0.2);
+    await new Promise((r) => setTimeout(r, 0));
+    assert.equal(system.isReady(h), true);
+    assert.equal(system.trigger(h, input), true);
+    assert.ok(system.activeCount <= MAX_ACTIVE_CHUNKS, `active ${system.activeCount}`);
+    assert.equal(scene.children.length, system.activeCount, 'scene holds only live chunks');
+    system.step(1 / 60);
+  }
+  assert.equal(created - disposed, system.activeCount, 'every retired chunk was disposed');
+  assert.ok(system.stats.peakActive <= MAX_ACTIVE_CHUNKS);
+
+  // Let everything settle and shrink out
+  for (let i = 0; i < 60 * 4; i++) system.step(1 / 60);
+  assert.equal(system.activeCount, 0);
+  assert.equal(scene.children.length, 0);
+  assert.equal(created, disposed);
+
+  // clear() drops pending fractures and live chunks
+  const h = system.prepare(sources.king, null, 0.2);
+  await new Promise((r) => setTimeout(r, 0));
+  system.trigger(h, input);
+  assert.ok(system.activeCount > 0);
+  system.clear();
+  assert.equal(system.activeCount, 0);
+  assert.equal(created, disposed);
+  system.dispose();
+  assert.equal(system.enabled, false);
+});
