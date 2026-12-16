@@ -59,7 +59,7 @@ export interface EmitterPreset {
 // board stone tones, and the brazier firelight (0xff8e32) for warm glints.
 export const PALETTE = {
   whiteMarbleDust: [0.9, 0.88, 0.84] as Rgb,
-  charcoalMarbleDust: [0.2, 0.2, 0.21] as Rgb,
+  charcoalMarbleDust: [0.34, 0.33, 0.34] as Rgb, // powdered dark marble reads lighter than its polish
   boardLight: [0.76, 0.7, 0.6] as Rgb,
   boardDark: [0.32, 0.29, 0.26] as Rgb,
   firelight: [1.0, 0.62, 0.3] as Rgb,
@@ -121,9 +121,9 @@ export const WORLD_PRESETS = {
   }),
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
-    burst: [44, 60], shape: 'cone', spread: 0.95, speed: [0.25, 1.0], life: [0.9, 1.9],
+    burst: [44, 60], shape: 'cone', spread: 0.85, speed: [0.4, 1.3], life: [0.9, 1.9],
     size: [0.014, 0.032], opacity: [0.36, 0.6], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
-    spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.3, dragLinear: 2.0, dragQuadratic: 7,
+    spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.3, dragLinear: 1.2, dragQuadratic: 2.5,
     groundCollide: true, bounce: 0.1, friction: 6,
   }),
   /** A few soft firelit glimmers riding the capture dust. */
