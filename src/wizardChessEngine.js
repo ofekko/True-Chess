@@ -24,7 +24,9 @@ import {
   formatGameDuration,
   formatMaterialAdvantageText,
 } from './chess/gameHudState';
-import { gameSettings, normalizePieceSkin, resolveAiLevel, resolveCapturePresentation } from './settings/gameSettings';
+import { gameSettings, normalizeBoardSkin, normalizePieceSkin, resolveAiLevel, resolveCapturePresentation } from './settings/gameSettings';
+import { fractureSourceKey, isSculptedFinishId, sculptedPieceNodeName } from './skins/skinRegistry';
+import { SculptedFinishCache, loadSculptedGeometry } from './skins/sculptedSkinAssets';
 import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
 import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
 import { BumpSoundGate, detectBumps } from './motion/bumps';
@@ -861,6 +863,20 @@ export function initWizardChess() {
     let marblePieceMats = null;
     let activePieceSkin = normalizePieceSkin(gameSettings.get().pieceSkin);
     let pendingPieceSkinRebuild = false;
+    // Sculpted set (HQ models, 4 finishes): geometry loads once, finish textures load on selection and are
+    // ref-counted between the board and the pieces. The current skin stays on screen until the new one is ready.
+    const sculptedFinishes = new SculptedFinishCache(maxAniso);
+    let sculptedGeometry = null;
+    const sculptedPieceTemplates = {};
+    let pieceFinish = null; // { id, material } while a sculpted piece skin is active
+    const retiredPieceFinishes = []; // released once the pieces using them have been rebuilt
+    let requestedPieceSkin = activePieceSkin;
+    let pieceSkinLoadToken = 0;
+    let activeBoardSkin = 'classic';
+    let requestedBoardSkin = normalizeBoardSkin(gameSettings.get().boardSkin);
+    let boardFinish = null;
+    let boardSkinLoadToken = 0;
+    let sculptedBoardMesh = null;
     const activeMixers = [];
     const shatterDebris = [];
     // Marble skin capture fracture (visual only; Voronoi cut in a worker, falls back to shatterDebris shards)
@@ -892,6 +908,7 @@ export function initWizardChess() {
     const squareHighlightsGroup = new THREE.Group();
     scene.add(squareHighlightsGroup);
     const boardSquareMeshes = [];
+    const classicBoardDecor = []; // gold rim bars; hidden (with the tile visuals) while a sculpted board is shown
     const contactShadowPool = createPieceContactShadowPool(34);
     scene.add(contactShadowPool.group);
     const cathedralAtmosphere = createCathedralAtmosphere(scene, isSoftwareGl);
@@ -926,11 +943,13 @@ export function initWizardChess() {
         hBar.position.set(0, BOARD_SURFACE_Y - rimH * 0.45, s * (halfB + rimW * 0.5));
         hBar.receiveShadow = true;
         boardGroup.add(hBar);
+        classicBoardDecor.push(hBar);
 
         const vBar = new THREE.Mesh(vertGeo, goldTrimMat);
         vBar.position.set(s * (halfB + rimW * 0.5), BOARD_SURFACE_Y - rimH * 0.45, 0);
         vBar.receiveShadow = true;
         boardGroup.add(vBar);
+        classicBoardDecor.push(vBar);
       }
     }
 
@@ -1475,6 +1494,23 @@ export function initWizardChess() {
         bumpProgress('Loaded marble');
       }
 
+      // 4. A stored sculpted board/piece skin loads before the first frame; on failure the defaults show.
+      await Promise.all([
+        isSculptedFinishId(activePieceSkin)
+          ? acquireSculptedPieceFinish(activePieceSkin)
+              .then((fin) => {
+                pieceFinish = fin;
+              })
+              .catch((err) => {
+                console.warn('Sculpted piece skin load failed; using Marble:', err);
+                activePieceSkin = 'marble';
+                requestedPieceSkin = 'marble';
+                gameSettings.setPieceSkin('marble');
+              })
+          : null,
+        isSculptedFinishId(requestedBoardSkin) ? setBoardSkin(requestedBoardSkin) : null
+      ]);
+
       // Pre-compile particle, soft-depth, light-shaft, and interior-marble shaders once at load time
       // so the first cinematic capture never stalls on GPU program compilation or atlas decode.
       try {
@@ -1550,7 +1586,18 @@ export function initWizardChess() {
       }
     }
 
+    // Rigid (non-rigged) template for the active skin, or null for the Animated set.
+    function getStaticPieceTemplate(type, color) {
+      if (isSculptedFinishId(activePieceSkin) && pieceFinish) {
+        return sculptedPieceTemplates[sculptedPieceNodeName(type, color)] || null;
+      }
+      if (activePieceSkin === 'marble') return marblePieceTemplates[type] || null;
+      return null;
+    }
+
     function getPieceTemplate(type, color) {
+      const staticTpl = getStaticPieceTemplate(type, color);
+      if (staticTpl) return staticTpl;
       if (activePieceSkin === 'marble' && marblePieceTemplates[type]) {
         return marblePieceTemplates[type];
       }
@@ -1558,6 +1605,7 @@ export function initWizardChess() {
     }
 
     function pieceMaterialFor(color) {
+      if (isSculptedFinishId(activePieceSkin) && pieceFinish) return pieceFinish.material;
       if (activePieceSkin === 'marble' && marblePieceMats) {
         return marblePieceMats[color === 'w' ? 'w' : 'b'];
       }
@@ -1817,20 +1865,131 @@ export function initWizardChess() {
         }
       }
       renderer.shadowMap.needsUpdate = true;
+      // Materials of the skin we just left are no longer on any piece
+      while (retiredPieceFinishes.length) sculptedFinishes.release(retiredPieceFinishes.pop().id);
+      scheduleFractureSourceWarmup();
+    }
+
+    async function ensureSculptedGeometry() {
+      if (!sculptedGeometry) {
+        sculptedGeometry = await loadSculptedGeometry(gltfLoader);
+        for (const [name, geometry] of Object.entries(sculptedGeometry.pieces)) {
+          const holder = new THREE.Group();
+          holder.add(new THREE.Mesh(geometry));
+          sculptedPieceTemplates[name] = { scene: holder, animations: [], isStatic: true };
+        }
+      }
+      return sculptedGeometry;
+    }
+
+    async function acquireSculptedPieceFinish(id) {
+      await ensureSculptedGeometry();
+      return sculptedFinishes.acquire(id);
+    }
+
+    function applyPieceSkin(next, finish) {
+      if (pieceFinish && pieceFinish !== finish) retiredPieceFinishes.push(pieceFinish);
+      pieceFinish = finish;
+      activePieceSkin = next;
+      if (!boardInitialized) {
+        while (retiredPieceFinishes.length) sculptedFinishes.release(retiredPieceFinishes.pop().id);
+        return;
+      }
+      if (canRebuildPieceSkinNow()) rebuildPieceMeshesForSkin();
+      else pendingPieceSkinRebuild = true; // applied as soon as the current move/checkmate animation ends
     }
 
     function setPieceSkin(skin) {
       const next = normalizePieceSkin(skin);
-      if (next === activePieceSkin) return activePieceSkin;
-      activePieceSkin = next;
-      if (!boardInitialized) return activePieceSkin;
-      if (canRebuildPieceSkinNow()) rebuildPieceMeshesForSkin();
-      else pendingPieceSkinRebuild = true; // applied as soon as the current move/checkmate animation ends
+      if (next === requestedPieceSkin) return activePieceSkin;
+      requestedPieceSkin = next;
+      const token = ++pieceSkinLoadToken;
+      if (!isSculptedFinishId(next)) {
+        if (next !== activePieceSkin) applyPieceSkin(next, null);
+        return activePieceSkin;
+      }
+      // Lazy: keep the current set on screen until the finish's textures (and the shared geometry) are ready
+      acquireSculptedPieceFinish(next).then(
+        (fin) => {
+          if (token !== pieceSkinLoadToken) {
+            sculptedFinishes.release(next);
+            return;
+          }
+          applyPieceSkin(next, fin);
+        },
+        (err) => {
+          console.warn('Sculpted piece skin failed to load; keeping the current set:', err);
+          if (token !== pieceSkinLoadToken) return;
+          requestedPieceSkin = activePieceSkin;
+          gameSettings.setPieceSkin(activePieceSkin);
+        }
+      );
       return activePieceSkin;
     }
 
+    function applyBoardSkin(next, finish) {
+      const sculpted = isSculptedFinishId(next) && finish && sculptedGeometry;
+      if (sculpted) {
+        if (!sculptedBoardMesh) {
+          sculptedBoardMesh = new THREE.Mesh(sculptedGeometry.board, finish.material);
+          sculptedBoardMesh.name = 'SculptedBoard';
+          // Geometry is in square units with the playing surface at y = 0 and the grid centred,
+          // so this lines its squares up with boardToWorld() exactly.
+          sculptedBoardMesh.scale.setScalar(BOARD_SQ_SIZE);
+          sculptedBoardMesh.position.set(0, BOARD_SURFACE_Y, 0);
+          sculptedBoardMesh.receiveShadow = true;
+          sculptedBoardMesh.castShadow = true;
+          // Not a raycast target: clicks keep resolving through the (invisible) square tiles
+          sculptedBoardMesh.raycast = () => {};
+          boardGroup.add(sculptedBoardMesh);
+        }
+        sculptedBoardMesh.material = finish.material;
+        sculptedBoardMesh.visible = true;
+      } else if (sculptedBoardMesh) {
+        sculptedBoardMesh.visible = false;
+      }
+      // Invisible tiles still receive raycasts (three.js ignores .visible when raycasting)
+      for (const sq of boardSquareMeshes) sq.visible = !sculpted;
+      for (const bar of classicBoardDecor) bar.visible = !sculpted;
+      const prev = boardFinish;
+      boardFinish = sculpted ? finish : null;
+      activeBoardSkin = sculpted ? next : 'classic';
+      if (prev && prev !== boardFinish) sculptedFinishes.release(prev.id);
+      renderer.shadowMap.needsUpdate = true;
+    }
+
+    function setBoardSkin(skin) {
+      const next = normalizeBoardSkin(skin);
+      requestedBoardSkin = next;
+      const token = ++boardSkinLoadToken;
+      if (!isSculptedFinishId(next)) {
+        applyBoardSkin('classic', null);
+        return Promise.resolve();
+      }
+      if (next === activeBoardSkin) return Promise.resolve();
+      return ensureSculptedGeometry()
+        .then(() => sculptedFinishes.acquire(next))
+        .then(
+          (fin) => {
+            if (token !== boardSkinLoadToken) {
+              sculptedFinishes.release(next);
+              return;
+            }
+            applyBoardSkin(next, fin);
+          },
+          (err) => {
+            console.warn('Sculpted board skin failed to load; keeping the current board:', err);
+            if (token !== boardSkinLoadToken) return;
+            requestedBoardSkin = activeBoardSkin;
+            gameSettings.setBoardSkin(activeBoardSkin);
+          }
+        );
+    }
+
     gameSettings.subscribe(() => {
-      setPieceSkin(gameSettings.get().pieceSkin);
+      const s = gameSettings.get();
+      setPieceSkin(s.pieceSkin);
+      if (normalizeBoardSkin(s.boardSkin) !== requestedBoardSkin) void setBoardSkin(s.boardSkin);
     });
 
     // Exact per-piece Attack keyframe synchronization (24 fps Blender clips, zero overhead suspension freeze):
@@ -2447,37 +2606,47 @@ export function initWizardChess() {
     function captureFractureAllowed(captured) {
       return (
         marbleFracture.enabled &&
-        activePieceSkin === 'marble' &&
+        activePieceSkin !== 'animated' &&
         !prefersReducedMotion() &&
-        Boolean(captured && captured.mesh && marblePieceTemplates[captured.type])
+        Boolean(captured && captured.mesh && getStaticPieceTemplate(captured.type, captured.color))
       );
     }
 
-    function getFractureSource(type) {
-      if (!(type in fractureSourceByType)) {
+    // Cached per skin and type (and colour for sculpted skins, whose White/Black meshes carry different UVs)
+    function getFractureSource(type, color) {
+      const key = fractureSourceKey(activePieceSkin, type, color);
+      if (!(key in fractureSourceByType)) {
         let src = null;
         try {
-          if (marblePieceTemplates[type]) {
-            src = buildFractureSource(marblePieceTemplates[type].scene);
-          }
+          const tpl = getStaticPieceTemplate(type, color);
+          if (tpl) src = buildFractureSource(tpl.scene);
         } catch (err) {
           console.warn('Marble fracture source build failed:', err);
         }
-        fractureSourceByType[type] = src;
+        fractureSourceByType[key] = src;
       }
-      return fractureSourceByType[type];
+      return fractureSourceByType[key];
     }
 
     // Bake fracture sources lazily one piece type per idle frame so first captures never stall on mesh welding
     function scheduleFractureSourceWarmup() {
       if (!marbleFracture.enabled || typeof window === 'undefined') return;
-      const queue = PIECE_TYPES.filter((t) => marblePieceTemplates[t] && !(t in fractureSourceByType));
+      const skin = activePieceSkin;
+      const queue = [];
+      for (const t of PIECE_TYPES) {
+        for (const color of ['w', 'b']) {
+          const key = fractureSourceKey(skin, t, color);
+          if (getStaticPieceTemplate(t, color) && !(key in fractureSourceByType) && !queue.some((q) => q.key === key)) {
+            queue.push({ key, t, color });
+          }
+        }
+      }
       if (queue.length === 0) return;
       const step = () => {
-        if (queue.length === 0) return;
+        if (queue.length === 0 || activePieceSkin !== skin) return;
         if (!isAnimatingMove && !checkmateState.active) {
-          const type = queue.shift();
-          if (type) getFractureSource(type);
+          const item = queue.shift();
+          if (item) getFractureSource(item.t, item.color);
         }
         if (queue.length > 0) {
           if (typeof window.requestIdleCallback === 'function') {
@@ -2497,7 +2666,7 @@ export function initWizardChess() {
     // Starts the Voronoi fracture in the worker when a capture move begins, seeded denser on the side the attacker comes from.
     function prepareCaptureFracture(captured, attackerStart) {
       if (!captureFractureAllowed(captured)) return 0;
-      const source = getFractureSource(captured.type);
+      const source = getFractureSource(captured.type, captured.color);
       if (!source) return 0;
       const pivot = captured.mesh.userData.motionPivot || captured.mesh;
       captured.mesh.updateMatrixWorld(true);
@@ -5137,8 +5306,8 @@ export function initWizardChess() {
       // the rigged Animated King keeps his sculpted model and settles intact onto the board.
       const shouldFractureKing = activePieceSkin !== 'animated';
       const kingFractureSrc =
-        shouldFractureKing && marbleFracture.enabled && !prefersReducedMotion() && marblePieceTemplates['king']
-          ? getFractureSource('king')
+        shouldFractureKing && marbleFracture.enabled && !prefersReducedMotion() && getStaticPieceTemplate('king', kingPiece.color)
+          ? getFractureSource('king', kingPiece.color)
           : null;
       let kingFractureHandle = kingFractureSrc
         ? marbleFracture.prepare(kingFractureSrc, [0, 0.9, 0], 0.45)
