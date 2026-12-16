@@ -25,6 +25,7 @@ import {
   type Vec3,
 } from './fracturePhysics.ts';
 import { MAX_ACTIVE_CHUNKS, MarbleFractureSystem, buildFractureSource } from './fractureSystem.ts';
+import { MARBLE_INTERIOR_LOOKS, createInnerMarbleMaterial, marblePositions } from './marbleInterior.ts';
 
 const TYPES = ['pawn', 'rook', 'knight', 'bishop', 'queen', 'king'] as const;
 
@@ -339,4 +340,29 @@ test('fracture system caps live chunks, disposes geometry and falls back when no
   assert.equal(created, disposed);
   system.dispose();
   assert.equal(system.enabled, false);
+});
+
+test('interior marble: solid texture in unfractured-piece space, distinct white/charcoal looks, separate programs', async () => {
+  const sources = await sourcesPromise;
+  const r = fractureArrays(request(sources.rook, 2024));
+  assert.ok(r.ok);
+  // marblePos reconstructs the original piece-space position, so veins line up across chunks
+  for (const k of r.chunks.slice(0, 3)) {
+    const mp = marblePositions(k.positions, k.center);
+    for (let i = 0; i < 9; i++) assert.ok(Math.abs(mp[i] - (k.positions[i] + k.center[i % 3])) < 1e-6);
+  }
+  const w = createInnerMarbleMaterial('w');
+  const b = createInnerMarbleMaterial('b');
+  assert.notEqual(w.customProgramCacheKey(), b.customProgramCacheKey());
+  assert.ok(w.roughness > 0.5 && w.roughness < 0.8 && b.roughness > 0.5 && b.roughness < 0.8, 'slightly matte');
+  assert.ok(new THREE.Color(MARBLE_INTERIOR_LOOKS.w.base).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace).l > 0.85, 'white marble is white');
+  const hsl = new THREE.Color(MARBLE_INTERIOR_LOOKS.b.base).getHSL({ h: 0, s: 0, l: 0 }, THREE.SRGBColorSpace);
+  assert.ok(hsl.l < 0.25 && hsl.s < 0.1, 'black marble is a neutral dark charcoal (not mauve)');
+  // The shader patch hooks the standard chunks it relies on
+  const shader = { vertexShader: THREE.ShaderLib.standard.vertexShader, fragmentShader: THREE.ShaderLib.standard.fragmentShader, uniforms: {} } as unknown as THREE.WebGLProgramParametersWithUniforms;
+  w.onBeforeCompile(shader, undefined as unknown as THREE.WebGLRenderer);
+  assert.match(shader.vertexShader, /vMarblePos = marblePos;/);
+  assert.match(shader.fragmentShader, /diffuseColor\.rgb = col;/);
+  w.dispose();
+  b.dispose();
 });
