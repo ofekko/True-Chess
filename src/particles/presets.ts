@@ -104,14 +104,14 @@ export const WORLD_PRESETS = {
   /** Faint marble dust shed behind a travelling piece (rate scales with its speed). */
   dragDust: preset({
     rate: 16, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.9, 1.7],
-    size: [0.035, 0.06], opacity: [0.14, 0.24], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    size: [0.035, 0.06], opacity: [0.26, 0.4], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.06, spawnPlane: 'xz', spawnOnEdge: 0, gravityScale: 0.06, dragLinear: 2.4, dragQuadratic: 8,
     groundCollide: true, bounce: 0.08, friction: 7, inheritVelocity: 0.12,
   }),
   /** Soft dust puff where a piece lands, thrown along its travel direction. */
   dropPuff: preset({
     burst: [12, 16], shape: 'radial', speed: [0.18, 0.5], life: [0.9, 1.7],
-    size: [0.055, 0.09], opacity: [0.22, 0.36], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    size: [0.055, 0.09], opacity: [0.42, 0.6], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.155, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.12, dragLinear: 3.2, dragQuadratic: 12,
     groundCollide: true, bounce: 0.05, friction: 9, inheritVelocity: 0.35,
   }),
@@ -124,8 +124,8 @@ export const WORLD_PRESETS = {
   }),
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
-    burst: [20, 28], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
-    size: [0.07, 0.13], opacity: [0.2, 0.34], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    burst: [26, 34], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
+    size: [0.07, 0.13], opacity: [0.42, 0.62], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.12, dragLinear: 1.8, dragQuadratic: 4,
     groundCollide: true, bounce: 0.05, friction: 6,
   }),

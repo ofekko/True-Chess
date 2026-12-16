@@ -147,7 +147,10 @@ export function initWizardChess() {
     const camera = new THREE.PerspectiveCamera(40, window.innerWidth / window.innerHeight, 0.10, 65);
     camera.position.set(0, 2.22, 2.72);
     const renderPipeline = createCinematicRenderPipeline(renderer, scene, camera, isSoftwareGl);
+    // Set once the particle layer exists: its soft-particle depth pre-pass runs before every frame render
+    let particlePreRender = null;
     const renderScene = () => {
+      if (particlePreRender) particlePreRender();
       renderPipeline.renderFrame(elapsedTotal);
     };
 
@@ -872,6 +875,7 @@ export function initWizardChess() {
     }
     gameSettings.subscribe(syncParticleMode);
     syncParticleMode();
+    particlePreRender = () => worldFx.prepareRender(renderer, camera);
     try {
       window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change', syncParticleMode);
     } catch {}
@@ -6587,7 +6591,6 @@ export function initWizardChess() {
       }
 
       if (doRender) {
-        worldFx.prepareRender(renderer, camera);
         renderScene();
       }
     }

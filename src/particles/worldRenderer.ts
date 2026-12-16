@@ -31,10 +31,12 @@ varying float vRad;
 void main() {
   float seed = iParams.w;
   vAdd = iParams.z;
-  vec4 mv = modelViewMatrix * vec4(iPos, 1.0);
-  float dist = max(0.05, -mv.z);
   float alpha = iParams.y;
   float sizeW = iParams.x * ${CARD_SIZE_SCALE.toFixed(3)};
+  // Cards sit on the board rather than half-buried in it (a puff spreads above the surface)
+  vec3 centre = iPos + vec3(0.0, vAdd > 0.5 ? 0.0 : sizeW * 0.22, 0.0);
+  vec4 mv = modelViewMatrix * vec4(centre, 1.0);
+  float dist = max(0.05, -mv.z);
   if (vAdd > 0.5) {
     // Glint: a random facet (rotating with the spin) flashes only when it mirrors the key light to the eye
     float z = fract(seed * 91.17) * 2.0 - 1.0;
@@ -69,7 +71,7 @@ void main() {
   vRad = sizeW * 0.5;
   vViewZ = mv.z;
   // World height of this corner: view x/y axes expressed in world space are the rows of viewMatrix
-  vWorldY = iPos.y + off.x * viewMatrix[0][1] + off.y * viewMatrix[1][1];
+  vWorldY = centre.y + off.x * viewMatrix[0][1] + off.y * viewMatrix[1][1];
   vColor = vec4(iColor, alpha);
 }
 `;
@@ -116,11 +118,11 @@ void main() {
     rgb = vColor.rgb * tex.rgb * (uAmb + uKey * key * self) * under;
   }
   // Soft edges: fade where the card meets the board plane (always) and any surface behind it (depth texture)
-  float soft = smoothstep(0.0, max(0.004, vRad * 0.6), vWorldY - uGroundY);
+  float soft = smoothstep(0.0, clamp(vRad * 0.3, 0.006, 0.025), vWorldY - uGroundY);
   if (uHasDepth > 0.5) {
     float sceneZ = perspectiveDepthToViewZ(texture2D(uDepth, gl_FragCoord.xy / uViewport).x, uNearFar.x, uNearFar.y);
     float gap = (-sceneZ) - (-vViewZ);
-    soft *= smoothstep(0.0, max(0.01, vRad * 0.9), gap);
+    soft *= smoothstep(0.0, clamp(vRad * 0.35, 0.012, 0.04), gap);
   }
   a *= soft;
   gl_FragColor = vec4(rgb, 1.0);
