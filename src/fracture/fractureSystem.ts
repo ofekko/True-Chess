@@ -157,7 +157,7 @@ export interface FractureSystemOptions {
 }
 
 export class MarbleFractureSystem {
-  readonly stats = { fractures: 0, fallbacks: 0, peakActive: 0, lastFractureMs: 0, maxFractureMs: 0 };
+  readonly stats = { fractures: 0, fallbacks: 0, peakActive: 0, lastFractureMs: 0, maxFractureMs: 0, lastSpawnMs: 0, maxSpawnMs: 0 };
   private readonly scene: THREE.Object3D;
   private readonly groundY: number;
   private readonly runner: FractureRunner | null;
@@ -245,6 +245,7 @@ export class MarbleFractureSystem {
       return false;
     }
     const result = entry.result;
+    const spawnStart = typeof performance !== 'undefined' ? performance.now() : 0;
     this.stats.fractures++;
     this.stats.lastFractureMs = result.ms;
     this.stats.maxFractureMs = Math.max(this.stats.maxFractureMs, result.ms);
@@ -294,6 +295,10 @@ export class MarbleFractureSystem {
       this.chunks.push({ mesh, state, baseScale: s, spawnOrder: this.spawnCounter++ });
     }
     this.stats.peakActive = Math.max(this.stats.peakActive, this.chunks.length);
+    if (typeof performance !== 'undefined') {
+      this.stats.lastSpawnMs = performance.now() - spawnStart;
+      this.stats.maxSpawnMs = Math.max(this.stats.maxSpawnMs, this.stats.lastSpawnMs);
+    }
     return true;
   }
 
@@ -320,6 +325,11 @@ export class MarbleFractureSystem {
       c.mesh.quaternion.set(c.state.q[0], c.state.q[1], c.state.q[2], c.state.q[3]);
       c.mesh.scale.setScalar(Math.max(1e-4, c.baseScale * c.state.scale));
     }
+  }
+
+  /** Live chunk positions/scales (test + evidence hook). */
+  debugChunks(): { p: Vec3; scale: number; settled: boolean }[] {
+    return this.chunks.map((c) => ({ p: [...c.state.p] as Vec3, scale: c.state.scale, settled: c.state.settled }));
   }
 
   /** Removes every live chunk and forgets pending fractures (undo/reset/new game). */

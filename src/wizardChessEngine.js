@@ -6138,6 +6138,16 @@ export function initWizardChess() {
       }
     };
 
+    // Test/evidence hook: marble fracture stats and live chunk positions (read-only)
+    window.wizardChess.getFractureState = () => ({
+      ...marbleFracture.stats,
+      enabled: marbleFracture.enabled,
+      active: marbleFracture.activeCount,
+      pending: marbleFracture.pendingCount,
+      shards: shatterDebris.length,
+      chunks: marbleFracture.debugChunks()
+    });
+
     window.wizardChess.stepBy = (seconds, steps = 24) => {
       const subDt = seconds / steps;
       for (let i = 0; i < steps; i++) {

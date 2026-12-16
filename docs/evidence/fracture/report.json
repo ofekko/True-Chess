@@ -1,0 +1,363 @@
+{
+  "errors": [],
+  "A_rookTakesQueen_cinematicsOff": {
+    "impactT": 0.5833333333333335,
+    "samples": [
+      {
+        "off": 0,
+        "active": 11,
+        "n": 11,
+        "meanAlong": 0,
+        "meanLateral": 0.017,
+        "fracAlongPositive": 0.73,
+        "minY": 0.848,
+        "settled": 0
+      },
+      {
+        "off": 0.08,
+        "active": 11,
+        "n": 11,
+        "meanAlong": 0.059,
+        "meanLateral": 0.025,
+        "fracAlongPositive": 1,
+        "minY": 0.86,
+        "settled": 0
+      },
+      {
+        "off": 0.2,
+        "active": 11,
+        "n": 11,
+        "meanAlong": 0.153,
+        "meanLateral": 0.04,
+        "fracAlongPositive": 1,
+        "minY": 0.85,
+        "settled": 0
+      },
+      {
+        "off": 0.4,
+        "active": 11,
+        "n": 11,
+        "meanAlong": 0.214,
+        "meanLateral": 0.048,
+        "fracAlongPositive": 1,
+        "minY": 0.833,
+        "settled": 1
+      },
+      {
+        "off": 0.8,
+        "active": 11,
+        "n": 11,
+        "meanAlong": 0.247,
+        "meanLateral": 0.052,
+        "fracAlongPositive": 1,
+        "minY": 0.798,
+        "settled": 7
+      },
+      {
+        "off": 2,
+        "active": 6,
+        "n": 6,
+        "meanAlong": 0.307,
+        "meanLateral": 0.033,
+        "fracAlongPositive": 1,
+        "minY": 0.775,
+        "settled": 6
+      },
+      {
+        "off": 3.6,
+        "active": 0,
+        "n": 0,
+        "meanAlong": null,
+        "meanLateral": null,
+        "fracAlongPositive": null,
+        "minY": null,
+        "settled": 0
+      }
+    ],
+    "stats": {
+      "fractures": 1,
+      "fallbacks": 0,
+      "peakActive": 11,
+      "lastFractureMs": 48,
+      "maxFractureMs": 48,
+      "lastSpawnMs": 3.600000001490116,
+      "maxSpawnMs": 3.600000001490116,
+      "enabled": true,
+      "active": 0,
+      "pending": 0,
+      "shards": 0
+    }
+  },
+  "B_bishopTakesRook_closeup": {
+    "impactT": 0.6666666666666671,
+    "samples": [
+      {
+        "off": 0,
+        "active": 15,
+        "n": 15,
+        "meanAlong": 0.007,
+        "meanLateral": 0.027,
+        "fracAlongPositive": 0.73,
+        "minY": 0.844,
+        "settled": 0
+      },
+      {
+        "off": 0.12,
+        "active": 15,
+        "n": 15,
+        "meanAlong": 0.101,
+        "meanLateral": 0.041,
+        "fracAlongPositive": 1,
+        "minY": 0.845,
+        "settled": 0
+      },
+      {
+        "off": 0.9,
+        "active": 15,
+        "n": 15,
+        "meanAlong": 0.258,
+        "meanLateral": 0.063,
+        "fracAlongPositive": 1,
+        "minY": 0.786,
+        "settled": 14
+      }
+    ]
+  },
+  "C_knightTakesWhiteBishop_closeup": {
+    "impactT": 0.5166666666666666,
+    "samples": [
+      {
+        "off": 0,
+        "active": 9,
+        "n": 9,
+        "meanAlong": 0.012,
+        "meanLateral": 0.026,
+        "fracAlongPositive": 0.89,
+        "minY": 0.838,
+        "settled": 0
+      },
+      {
+        "off": 0.12,
+        "active": 9,
+        "n": 9,
+        "meanAlong": 0.117,
+        "meanLateral": 0.045,
+        "fracAlongPositive": 1,
+        "minY": 0.857,
+        "settled": 0
+      },
+      {
+        "off": 0.9,
+        "active": 9,
+        "n": 9,
+        "meanAlong": 0.261,
+        "meanLateral": 0.073,
+        "fracAlongPositive": 1,
+        "minY": 0.781,
+        "settled": 9
+      }
+    ]
+  },
+  "D_duel_queenTakesPawn": {
+    "impactT": 1.6333333333333324,
+    "samples": [
+      {
+        "off": 0,
+        "active": 8,
+        "n": 8,
+        "meanAlong": 0.051,
+        "meanLateral": 0.02,
+        "fracAlongPositive": 1,
+        "minY": 0.859,
+        "settled": 0
+      },
+      {
+        "off": 0.1,
+        "active": 8,
+        "n": 8,
+        "meanAlong": 0.095,
+        "meanLateral": 0.025,
+        "fracAlongPositive": 1,
+        "minY": 0.87,
+        "settled": 0
+      },
+      {
+        "off": 0.3,
+        "active": 8,
+        "n": 8,
+        "meanAlong": 0.158,
+        "meanLateral": 0.032,
+        "fracAlongPositive": 1,
+        "minY": 0.849,
+        "settled": 0
+      },
+      {
+        "off": 0.7,
+        "active": 8,
+        "n": 8,
+        "meanAlong": 0.2,
+        "meanLateral": 0.038,
+        "fracAlongPositive": 1,
+        "minY": 0.844,
+        "settled": 4
+      }
+    ]
+  },
+  "D_afterState": {
+    "turn": "b",
+    "animating": false,
+    "timing": {
+      "pieceType": "queen",
+      "squaresMoved": 3,
+      "tApproach": 0.91,
+      "tContact": 1.447,
+      "tImpact": 1.623,
+      "tStrikeDone": 2.103,
+      "returnDuration": 1.382,
+      "totalDuration": 3.485
+    }
+  },
+  "E_perf": {
+    "pawn": [
+      {
+        "fractureMs": 63.8,
+        "spawnMs": 0.5,
+        "active": 10,
+        "stepWallMs": 3542
+      },
+      {
+        "fractureMs": 20.3,
+        "spawnMs": 0.4,
+        "active": 10,
+        "stepWallMs": 1089
+      },
+      {
+        "fractureMs": 17.1,
+        "spawnMs": 0.4,
+        "active": 10,
+        "stepWallMs": 1136
+      }
+    ],
+    "rook": [
+      {
+        "fractureMs": 32.8,
+        "spawnMs": 0.7,
+        "active": 13,
+        "stepWallMs": 1261
+      },
+      {
+        "fractureMs": 25.8,
+        "spawnMs": 0.5,
+        "active": 14,
+        "stepWallMs": 1179
+      },
+      {
+        "fractureMs": 50,
+        "spawnMs": 0.5,
+        "active": 13,
+        "stepWallMs": 4153
+      }
+    ],
+    "knight": [
+      {
+        "fractureMs": 33.8,
+        "spawnMs": 0.5,
+        "active": 12,
+        "stepWallMs": 3820
+      },
+      {
+        "fractureMs": 33.9,
+        "spawnMs": 0.4,
+        "active": 13,
+        "stepWallMs": 1253
+      },
+      {
+        "fractureMs": 42.6,
+        "spawnMs": 0.4,
+        "active": 11,
+        "stepWallMs": 1207
+      }
+    ],
+    "bishop": [
+      {
+        "fractureMs": 20.5,
+        "spawnMs": 0.3,
+        "active": 10,
+        "stepWallMs": 1272
+      },
+      {
+        "fractureMs": 23.2,
+        "spawnMs": 0.4,
+        "active": 11,
+        "stepWallMs": 1216
+      },
+      {
+        "fractureMs": 18.7,
+        "spawnMs": 0.5,
+        "active": 10,
+        "stepWallMs": 1281
+      }
+    ],
+    "queen": [
+      {
+        "fractureMs": 21.5,
+        "spawnMs": 1,
+        "active": 11,
+        "stepWallMs": 1173
+      },
+      {
+        "fractureMs": 33.2,
+        "spawnMs": 0.6,
+        "active": 11,
+        "stepWallMs": 1226
+      },
+      {
+        "fractureMs": 12.9,
+        "spawnMs": 0.3,
+        "active": 8,
+        "stepWallMs": 1207
+      }
+    ]
+  },
+  "E_stepCost": {
+    "note": "ms per 1/60 s sub-step, averaged over 60 sub-steps + 1 render (SwiftShader)",
+    "idle": [
+      0.032,
+      0.033,
+      0.032
+    ],
+    "withChunks": 0.057,
+    "liveChunks": 8
+  },
+  "E_finalStats": {
+    "fractures": 20,
+    "fallbacks": 0,
+    "peakActive": 15,
+    "lastFractureMs": 18.80000000447035,
+    "maxFractureMs": 63.80000000447035,
+    "lastSpawnMs": 0.5999999940395355,
+    "maxSpawnMs": 3.600000001490116,
+    "enabled": true,
+    "active": 8,
+    "pending": 0,
+    "shards": 0
+  },
+  "F_animsOff": {
+    "activeAfterCapture": 0,
+    "fractures": 20,
+    "pending": 0
+  },
+  "F_reducedMotion": {
+    "newFractures": 0,
+    "active": 0
+  },
+  "F_animatedSkin": {
+    "skin": [
+      "marble",
+      "animated"
+    ],
+    "newFractures": 0,
+    "active": 0
+  },
+  "F_fallbackDelta": 0
+}
