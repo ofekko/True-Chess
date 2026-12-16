@@ -103,15 +103,15 @@ const preset = (p: Partial<EmitterPreset>): EmitterPreset => Object.freeze({ ...
 export const WORLD_PRESETS = {
   /** Faint marble dust shed behind a travelling piece (rate scales with its speed). */
   dragDust: preset({
-    rate: 16, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.9, 1.7],
-    size: [0.045, 0.075], opacity: [0.26, 0.4], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    rate: 12, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.9, 1.7],
+    size: [0.02, 0.034], opacity: [0.156, 0.24], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.06, spawnPlane: 'xz', spawnOnEdge: 0, gravityScale: 0.06, dragLinear: 2.4, dragQuadratic: 8,
     groundCollide: true, bounce: 0.08, friction: 7, inheritVelocity: 0.12,
   }),
   /** Soft dust puff where a piece lands, thrown along its travel direction. */
   dropPuff: preset({
-    burst: [12, 16], shape: 'radial', speed: [0.18, 0.5], life: [0.9, 1.7],
-    size: [0.08, 0.14], opacity: [0.55, 0.8], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    burst: [9, 12], shape: 'radial', speed: [0.18, 0.5], life: [0.9, 1.7],
+    size: [0.036, 0.063], opacity: [0.33, 0.48], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.155, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.12, dragLinear: 3.2, dragQuadratic: 12,
     groundCollide: true, bounce: 0.05, friction: 9, inheritVelocity: 0.35,
   }),
@@ -124,15 +124,15 @@ export const WORLD_PRESETS = {
   }),
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
-    burst: [30, 38], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
-    size: [0.11, 0.2], opacity: [0.5, 0.75], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    burst: [23, 29], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
+    size: [0.05, 0.09], opacity: [0.3, 0.45], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.12, dragLinear: 1.8, dragQuadratic: 4,
     groundCollide: true, bounce: 0.05, friction: 6,
   }),
   /** Coarse marble grit from a capture: lit 3D shards near the camera (dust cards cover it further out). */
   captureGrit: preset({
     burst: [10, 16], shape: 'cone', spread: 0.95, speed: [0.7, 1.7], life: [1.3, 2.2],
-    size: [0.007, 0.015], opacity: [1, 1], opacityCurve: CURVE.constant,
+    size: [0.0049, 0.0105], opacity: [1, 1], opacityCurve: CURVE.constant,
     spawnRadius: 0.08, gravityScale: 1, dragLinear: 0.4, dragQuadratic: 0,
     groundCollide: true, bounce: 0.3, friction: 5, grit: true,
   }),
