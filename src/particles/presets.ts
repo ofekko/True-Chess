@@ -178,20 +178,12 @@ export const UI_PRESETS = {
   /** One particle per panel-edge sample as a panel dissolves away. */
   panelDissolve: preset({
     burst: [1, 1], shape: 'cone', spread: 0.9, speed: [6, 22], life: [0.45, 0.85], size: [0.8, 1.6],
-    opacity: [0.2, 0.42], opacityCurve: CURVE.fadeOut, colour: uiGold, dragLinear: 2, gravityScale: -6,
+    opacity: [0.2, 0.42], opacityCurve: CURVE.fadeOut, colour: uiGold, dragLinear: 2, gravityScale: -0.12,
   }),
   /** One particle per panel-edge sample converging onto the panel as it opens / a banner appears. */
   panelConverge: preset({
     burst: [1, 1], shape: 'converge', life: [0.38, 0.6], size: [0.8, 1.5], opacity: [0.2, 0.45],
     sizeCurve: CURVE.shrink, opacityCurve: CURVE.gather, colour: uiGold, spawnRadius: 26, spawnOnEdge: 1, spawnPlane: 'xy',
-  }),
-  holdGather: preset({
-    rate: 20, shape: 'converge', life: [0.5, 0.75], size: [0.8, 1.4], opacity: [0.2, 0.4],
-    sizeCurve: CURVE.shrink, opacityCurve: CURVE.gather, colour: uiGold, spawnRadius: 30, spawnPlane: 'xy', spawnOnEdge: 1,
-  }),
-  holdRelease: preset({
-    burst: [9, 12], shape: 'radial', speed: [26, 55], life: [0.25, 0.45], size: [0.9, 1.6], opacity: [0.35, 0.6],
-    opacityCurve: CURVE.fadeOut, colour: uiGold, dragLinear: 6, spawnRadius: 3, spawnPlane: 'xy', spawnOnEdge: 1,
   }),
 } as const;
 

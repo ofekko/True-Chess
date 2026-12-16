@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   createGameSettingsStore,
+  normalizeParticleEffects,
   loadGameSettings,
   resolveAiLevel,
   SETTINGS_KEYS,
@@ -94,7 +95,7 @@ test('cinematic override toggle persists and notifies subscribers', () => {
 test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
   for (const storage of [null, throwingStorage]) {
     const store = createGameSettingsStore(storage);
-    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble', disablePieceAnimations: false, disableCinematicCaptures: false });
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble', disablePieceAnimations: false, disableCinematicCaptures: false, particleEffects: 'full' });
     store.setCinematicOverrideFreeCam(false);
     store.setAiLevel('w', 'master');
     assert.equal(store.get().cinematicOverrideFreeCam, false);
@@ -144,4 +145,19 @@ test('motion and cinematic toggles default OFF, persist, and gate the duel/overr
   assert.equal(reloaded.disableCinematicCaptures, false);
   mem.set(SETTINGS_KEYS.disablePieceAnimations, 'garbage');
   assert.equal(loadGameSettings(storage).disablePieceAnimations, false);
+});
+
+test('particle effects level defaults to Full, persists, and rejects unknown values', () => {
+  const mem = new Map<string, string>();
+  const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
+  const store = createGameSettingsStore(storage);
+  assert.equal(store.get().particleEffects, 'full');
+  store.setParticleEffects('subtle');
+  assert.equal(mem.get(SETTINGS_KEYS.particleEffects), 'subtle');
+  assert.equal(createGameSettingsStore(storage).get().particleEffects, 'subtle');
+  store.setParticleEffects('off');
+  assert.equal(createGameSettingsStore(storage).get().particleEffects, 'off');
+  mem.set(SETTINGS_KEYS.particleEffects, 'sparkly');
+  assert.equal(createGameSettingsStore(storage).get().particleEffects, 'full');
+  assert.equal(normalizeParticleEffects(undefined), 'full');
 });

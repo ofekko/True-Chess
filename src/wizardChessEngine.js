@@ -30,6 +30,8 @@ import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/s
 import { BumpSoundGate, detectBumps } from './motion/bumps';
 import { restHeadingForColor, setUprightHeading } from './motion/heading';
 import { MarbleFractureSystem, buildFractureSource, createFractureWorkerRunner } from './fracture/fractureSystem';
+import { WorldParticleFx } from './particles/worldFx';
+import { uiParticles } from './particles/uiOverlay';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
@@ -860,6 +862,19 @@ export function initWizardChess() {
       runner: createFractureWorkerRunner()
     });
     const fractureSourceByType = {};
+    // Particle effects (visual only): marble dust, glimmers and motes on board interactions; see src/particles
+    const worldFx = new WorldParticleFx({ scene, groundY: BOARD_SURFACE_Y });
+    function syncParticleMode() {
+      const s = gameSettings.get();
+      const reduced = prefersReducedMotion();
+      worldFx.setMode(s.particleEffects, s.disablePieceAnimations ? 'off' : reduced ? 'minimal' : 'normal');
+      uiParticles.setQuality(reduced ? 'off' : s.particleEffects);
+    }
+    gameSettings.subscribe(syncParticleMode);
+    syncParticleMode();
+    try {
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').addEventListener?.('change', syncParticleMode);
+    } catch {}
     const fractureObstacles = [];
     const clock = new THREE.Clock();
 
@@ -2431,6 +2446,22 @@ export function initWizardChess() {
     }
 
     // Capture burst: real fracture chunks pushed away from the attacker when ready, else the simple shard effect.
+    // Fine marble dust and a few firelit glimmers thrown back from the hit (complements the chunks/shards)
+    function emitCaptureParticles(captured, shatterOrigin, attackerPos, fractured) {
+      let hx = shatterOrigin.x - attackerPos.x;
+      let hz = shatterOrigin.z - attackerPos.z;
+      const hl = Math.hypot(hx, hz);
+      if (hl > 1e-4) {
+        hx /= hl;
+        hz /= hl;
+      } else {
+        hx = 0;
+        hz = captured.color === 'w' ? -1 : 1;
+      }
+      const y = BOARD_SURFACE_Y + (PIECE_HEIGHTS[captured.type] || 0.45) * 0.4;
+      worldFx.capture(shatterOrigin.x - hx * 0.05, y, shatterOrigin.z - hz * 0.05, hx, hz, captured.color, fractured);
+    }
+
     function spawnCaptureShatter(captured, shatterOrigin, attackerPos, fractureHandle) {
       if (fractureHandle && captureFractureAllowed(captured)) {
         const pivot = captured.mesh.userData.motionPivot || captured.mesh;
@@ -2461,12 +2492,14 @@ export function initWizardChess() {
         if (spawned) {
           impactFlashLight.position.set(shatterOrigin.x, shatterOrigin.y + 0.4, shatterOrigin.z);
           impactFlashLight.intensity = 7.5;
+          emitCaptureParticles(captured, shatterOrigin, attackerPos, true);
           return;
         }
       } else if (fractureHandle) {
         marbleFracture.cancel(fractureHandle);
       }
       spawnStoneShatter(shatterOrigin, captured.color);
+      emitCaptureParticles(captured, shatterOrigin, attackerPos, false);
     }
 
     function collectFractureObstacles() {
@@ -2604,6 +2637,8 @@ export function initWizardChess() {
       clearSquareHighlights();
       selectedSquare = null;
       validMoves = [];
+      worldFx.setHover(null);
+      if (piece.mesh) worldFx.beginMove(piece.mesh, piece.color);
 
       // Broadcast to multiplayer room (cloud API + static BroadcastChannel/localStorage fallback)
       if (gameMode === 'multi' && roomCode && !options.fromRemote) {
@@ -3046,6 +3081,7 @@ export function initWizardChess() {
       let promotionSfxPlayed = false;
 
       function finishMove() {
+        if (piece.mesh) worldFx.endMove(piece.mesh, piece.color);
         strikeLeanBaseQuat = null;
         piece.motionExternal = null;
         clearBumpPush();
@@ -3451,6 +3487,7 @@ export function initWizardChess() {
 
     /** Zeroes every piece's motion state (springs/velocities, pivot transform, external tilt, bump push, heading lag). */
     function hardResetAllMotion() {
+      worldFx.cancelMove();
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
           const p = boardState[r][c];
@@ -4741,6 +4778,7 @@ export function initWizardChess() {
       }
       if (overlay) {
         overlay.classList.add('visible');
+        requestAnimationFrame(() => uiParticles.panelTransitionFor(overlay.querySelector('.checkmate-banner'), 'in'));
       }
       checkmateState.bannerVisible = true;
     }
@@ -5104,6 +5142,117 @@ export function initWizardChess() {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     });
 
+    // ---- Particle feedback input (visual only): hover motes, press-and-hold gather ----
+    let holdReleasedOnThisPress = false;
+    let particleHold = null; // { x, y, startMs, piece, started }
+    const particleHover = { pending: false, x: 0, y: 0, lastPickMs: 0 };
+    function boardInteractionAllowed() {
+      return canHumanInteractWithBoard({
+        isAnimatingMove,
+        duelCameraActive,
+        hasActiveCamTransition: Boolean(activeCamTransition),
+        gameOver,
+        gameMode,
+        aiSelfPlay,
+        currentTurn,
+        playerColor,
+        scriptedGameActive,
+        aiPending: aiTimer !== null || aiThinking
+      });
+    }
+    // Board square under a screen point (piece or square), or null
+    function pickBoardSquare(clientX, clientY) {
+      const rect = renderer.domElement.getBoundingClientRect();
+      pointer.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      const targets = [];
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          if (boardState[r][c] && boardState[r][c].mesh) targets.push(boardState[r][c].mesh);
+        }
+      }
+      const hits = raycaster.intersectObjects([...targets, ...boardSquareMeshes], true);
+      let obj = hits.length ? hits[0].object : null;
+      while (obj) {
+        if (obj.userData && obj.userData.piece) return { r: obj.userData.piece.r, c: obj.userData.piece.c };
+        if (obj.userData && obj.userData.isSquare) return { r: obj.userData.r, c: obj.userData.c };
+        obj = obj.parent;
+      }
+      return null;
+    }
+    function ownPieceAt(sq) {
+      const p = sq && boardState[sq.r][sq.c];
+      return p && p.mesh && p.color === currentTurn ? p : null;
+    }
+    renderer.domElement.addEventListener('pointerdown', (e) => {
+      holdReleasedOnThisPress = false;
+      particleHold = null;
+      if (e.button !== 0 || !worldFx.active || !boardInteractionAllowed()) return;
+      const piece = ownPieceAt(pickBoardSquare(e.clientX, e.clientY));
+      if (piece) particleHold = { x: e.clientX, y: e.clientY, startMs: performance.now(), piece, started: false };
+    });
+    renderer.domElement.addEventListener('pointermove', (e) => {
+      if (particleHold && Math.hypot(e.clientX - particleHold.x, e.clientY - particleHold.y) > 6) {
+        if (particleHold.started) worldFx.holdEnd(false);
+        particleHold = null;
+      }
+      if (e.pointerType !== 'mouse' || e.buttons !== 0) {
+        worldFx.setHover(null);
+        return;
+      }
+      particleHover.pending = true;
+      particleHover.x = e.clientX;
+      particleHover.y = e.clientY;
+    });
+    renderer.domElement.addEventListener('pointerleave', () => {
+      particleHover.pending = false;
+      worldFx.setHover(null);
+    });
+    renderer.domElement.addEventListener('pointerup', () => {
+      if (particleHold && particleHold.started) holdReleasedOnThisPress = worldFx.holdEnd(true);
+      particleHold = null;
+    });
+    renderer.domElement.addEventListener('pointercancel', () => {
+      if (particleHold && particleHold.started) worldFx.holdEnd(false);
+      particleHold = null;
+    });
+    // Called once per frame: throttled hover pick, long-press threshold
+    function updateParticleInput() {
+      if (particleHold && !particleHold.started && performance.now() - particleHold.startMs >= 350) {
+        const p = particleHold.piece;
+        if (p.mesh && boardState[p.r][p.c] === p && boardInteractionAllowed()) {
+          particleHold.started = true;
+          const h = PIECE_HEIGHTS[p.type] || 0.45;
+          worldFx.holdStart(p.mesh.position.x, BOARD_SURFACE_Y + h * 0.45, p.mesh.position.z, p.color);
+        } else {
+          particleHold = null;
+        }
+      }
+      if (!particleHover.pending || !worldFx.active) return;
+      const now = performance.now();
+      if (now - particleHover.lastPickMs < 90) return;
+      particleHover.pending = false;
+      particleHover.lastPickMs = now;
+      if (!boardInteractionAllowed()) {
+        worldFx.setHover(null);
+        return;
+      }
+      const sq = pickBoardSquare(particleHover.x, particleHover.y);
+      const own = ownPieceAt(sq);
+      if (own) {
+        worldFx.setHover({ x: own.mesh.position.x, y: BOARD_SURFACE_Y + 0.03, z: own.mesh.position.z, color: own.color });
+        return;
+      }
+      const sel = selectedSquare && boardState[selectedSquare.r][selectedSquare.c];
+      if (sq && sel && validMoves.some((m) => m.r === sq.r && m.c === sq.c)) {
+        const w = boardToWorld(sq.r, sq.c);
+        worldFx.setHover({ x: w.x, y: BOARD_SURFACE_Y + 0.02, z: w.z, color: sel.color });
+        return;
+      }
+      worldFx.setHover(null);
+    }
+
     renderer.domElement.addEventListener('pointermove', (e) => {
       if (duelCameraActive && shiftDragState.active) {
         if (Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y) > 6) {
@@ -5205,6 +5354,9 @@ export function initWizardChess() {
         selectedSquare = { r: clickedR, c: clickedC };
         validMoves = getLegalMovesForPiece(clickedR, clickedC);
         showSquareHighlights(clickedR, clickedC, validMoves);
+        if (!holdReleasedOnThisPress && clickedPiece.mesh) {
+          worldFx.select(clickedPiece.mesh.position.x, clickedPiece.mesh.position.z, clickedPiece.color);
+        }
       } else {
         clearSquareHighlights();
         selectedSquare = null;
@@ -6150,6 +6302,7 @@ export function initWizardChess() {
       chunks: marbleFracture.debugChunks()
     });
 
+    window.wizardChess.getParticleState = () => ({ world: worldFx.stats(), ui: uiParticles.stats() });
     window.wizardChess.stepBy = (seconds, steps = 24) => {
       const subDt = seconds / steps;
       for (let i = 0; i < steps; i++) {
@@ -6416,6 +6569,10 @@ export function initWizardChess() {
 
       cathedralAtmosphere.update(dt, elapsedTotal);
 
+      updateParticleInput();
+      updateParticleLighting();
+      worldFx.frame(dt, renderer, camera);
+
       activeShadowPieces.length = 0;
       for (let r = 0; r < 8; r++) {
         for (let c = 0; c < 8; c++) {
@@ -6467,12 +6624,37 @@ export function initWizardChess() {
       return out;
     };
 
+    // Dust takes the scene light's hue (skylight + live brazier flicker); glints take the firelight colour
+    function updateParticleLighting() {
+      if (!worldFx.renderer.points.visible && worldFx.engine.idle) return;
+      const hc = hemiLight.color;
+      let fr = 0, fg = 0, fb = 0, fi = 0, fiBase = 0;
+      for (const l of brazierLights) {
+        fr += l.color.r * l.intensity; fg += l.color.g * l.intensity; fb += l.color.b * l.intensity;
+        fi += l.intensity;
+        fiBase += l.userData.baseIntensity || 4.35;
+      }
+      const flick = fiBase > 0 ? fi / fiBase : 1;
+      const fn = Math.max(1e-4, fr * 0.2126 + fg * 0.7152 + fb * 0.0722);
+      const hn = Math.max(1e-4, hc.r * 0.2126 + hc.g * 0.7152 + hc.b * 0.0722);
+      const sky = 0.78, fire = 0.32 * flick;
+      worldFx.renderer.setLighting(
+        (hc.r / hn) * sky + (fr / fn) * fire,
+        (hc.g / hn) * sky + (fg / fn) * fire,
+        (hc.b / hn) * sky + (fb / fn) * fire,
+        (fr / fn) * 1.5, (fg / fn) * 1.5, (fb / fn) * 1.5
+      );
+    }
+
     function animate() {
       if (!navigator.webdriver && !manualStepMode) {
         requestAnimationFrame(animate);
       }
       if (manualStepMode) return;
-      const dt = Math.min(clock.getDelta(), 0.1);
+      const rawFrameDt = clock.getDelta();
+      worldFx.engine.density.sample(rawFrameDt);
+      uiParticles.sampleFrame(rawFrameDt);
+      const dt = Math.min(rawFrameDt, 0.1);
       stepScene(dt || 0.016, true);
     }
 

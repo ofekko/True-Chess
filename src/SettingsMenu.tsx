@@ -1,11 +1,13 @@
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
   DIFFICULTY_LEVEL_OPTIONS,
+  PARTICLE_EFFECTS_OPTIONS,
   PIECE_SKIN_OPTIONS,
   gameSettings,
   resolveCapturePresentation,
   type SideColor,
 } from './settings/gameSettings';
+import { uiParticles } from './particles/uiOverlay';
 
 function useGameSettings() {
   return useSyncExternalStore(gameSettings.subscribe, gameSettings.get, gameSettings.get);
@@ -40,6 +42,19 @@ export default function SettingsMenu() {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+  const lastPanelRect = useRef<DOMRect | null>(null);
+
+  // Sparse particles converge on the panel edge as it opens and dissolve off it as it closes
+  useLayoutEffect(() => {
+    if (open && panelRef.current) {
+      lastPanelRect.current = panelRef.current.getBoundingClientRect();
+      uiParticles.panelTransition(lastPanelRect.current, 'in');
+    } else if (!open && lastPanelRect.current) {
+      uiParticles.panelTransition(lastPanelRect.current, 'out');
+      lastPanelRect.current = null;
+    }
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
@@ -84,6 +99,7 @@ export default function SettingsMenu() {
         <div
           className="settings-panel"
           id="settings-panel"
+          ref={panelRef}
           role="dialog"
           aria-label="Settings"
           data-settings-panel
@@ -119,6 +135,27 @@ export default function SettingsMenu() {
               </span>
             </span>
           </label>
+
+          <div className="settings-row">
+            <label className="settings-label" htmlFor="settings-particle-effects">
+              Particle effects
+            </label>
+            <select
+              className="hud-select settings-select"
+              id="settings-particle-effects"
+              value={settings.particleEffects}
+              onChange={(e) => gameSettings.setParticleEffects(e.target.value)}
+            >
+              {PARTICLE_EFFECTS_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="settings-hint">
+            Fine marble dust and glimmers on moves, captures and controls. Subtle is sparser. Board effects are off while piece animations are disabled, and a reduced-motion preference keeps only capture, landing and settle dust.
+          </div>
 
           <div className="settings-section-label">Captures</div>
           <label className="settings-toggle" htmlFor="settings-disable-cinematics">
