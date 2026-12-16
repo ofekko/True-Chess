@@ -20,6 +20,19 @@ export function normalizePieceSkin(value: unknown): PieceSkin {
   return value === 'marble' || value === 'animated' ? value : DEFAULT_PIECE_SKIN;
 }
 
+/** Particle effects level: Full, Subtle (sparser, fainter) or Off. */
+export type ParticleEffects = 'full' | 'subtle' | 'off';
+export const DEFAULT_PARTICLE_EFFECTS: ParticleEffects = 'full';
+export const PARTICLE_EFFECTS_OPTIONS: ReadonlyArray<{ id: ParticleEffects; label: string }> = [
+  { id: 'full', label: 'Full' },
+  { id: 'subtle', label: 'Subtle' },
+  { id: 'off', label: 'Off' },
+];
+
+export function normalizeParticleEffects(value: unknown): ParticleEffects {
+  return value === 'full' || value === 'subtle' || value === 'off' ? value : DEFAULT_PARTICLE_EFFECTS;
+}
+
 export const SETTINGS_KEYS = {
   cinematicOverrideFreeCam: 'wizard_chess_cinematic_override_free_cam',
   aiLevelWhite: 'wizard_chess_ai_level_white',
@@ -27,6 +40,7 @@ export const SETTINGS_KEYS = {
   pieceSkin: 'wizard_chess_piece_skin',
   disablePieceAnimations: 'wizard_chess_disable_piece_animations',
   disableCinematicCaptures: 'wizard_chess_disable_cinematic_captures',
+  particleEffects: 'wizard_chess_particle_effects',
   /** Single-difficulty key written by earlier versions; used as the default for both sides. */
   legacyAiDifficulty: 'wizard_chess_ai_difficulty',
 } as const;
@@ -45,6 +59,8 @@ export interface GameSettings {
   disablePieceAnimations: boolean;
   /** Off by default: captures skip the duel choreography and camera. */
   disableCinematicCaptures: boolean;
+  /** Full by default. */
+  particleEffects: ParticleEffects;
 }
 
 export const DIFFICULTY_LEVEL_OPTIONS: ReadonlyArray<{ id: DifficultyId; label: string }> = (
@@ -95,6 +111,7 @@ export function loadGameSettings(storage: KeyValueStorage | null = getDefaultSto
     // OFF unless explicitly stored as 'true'
     disablePieceAnimations: safeGet(storage, SETTINGS_KEYS.disablePieceAnimations) === 'true',
     disableCinematicCaptures: safeGet(storage, SETTINGS_KEYS.disableCinematicCaptures) === 'true',
+    particleEffects: normalizeParticleEffects(safeGet(storage, SETTINGS_KEYS.particleEffects)),
   };
 }
 
@@ -112,6 +129,7 @@ export interface GameSettingsStore {
   setPieceSkin(skin: string): void;
   setDisablePieceAnimations(value: boolean): void;
   setDisableCinematicCaptures(value: boolean): void;
+  setParticleEffects(value: string): void;
 }
 
 export function createGameSettingsStore(
@@ -161,6 +179,11 @@ export function createGameSettingsStore(
     setDisableCinematicCaptures(value) {
       safeSet(storage, SETTINGS_KEYS.disableCinematicCaptures, value ? 'true' : 'false');
       commit({ ...state, disableCinematicCaptures: Boolean(value) });
+    },
+    setParticleEffects(value) {
+      const id = normalizeParticleEffects(value);
+      safeSet(storage, SETTINGS_KEYS.particleEffects, id);
+      if (id !== state.particleEffects) commit({ ...state, particleEffects: id });
     },
   };
 }
