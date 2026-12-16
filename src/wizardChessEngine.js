@@ -28,6 +28,7 @@ import { gameSettings, normalizePieceSkin, resolveAiLevel, resolveCapturePresent
 import { KNIGHT_HOP, PieceMotion, knightHopProfile, turnLeadSeconds } from './motion/pieceMotion';
 import { resolveMoveElapsed, shortestAngleDelta, smootherStep } from './motion/springs';
 import { BumpSoundGate, detectBumps } from './motion/bumps';
+import { MarbleFractureSystem, buildFractureSource, createFractureWorkerRunner } from './fracture/fractureSystem';
 import { DRAG_SFX_VOLUME, MoveSfxPlayer, getMoveStartSfxPlan } from './audio/moveSfxPlayer';
 import { StockfishClient } from './chess/stockfishClient';
 import {
@@ -851,6 +852,14 @@ export function initWizardChess() {
     let pendingPieceSkinRebuild = false;
     const activeMixers = [];
     const shatterDebris = [];
+    // Marble skin capture fracture (visual only; Voronoi cut in a worker, falls back to shatterDebris shards)
+    const marbleFracture = new MarbleFractureSystem({
+      scene,
+      groundY: BOARD_SURFACE_Y,
+      runner: createFractureWorkerRunner()
+    });
+    const fractureSourceByType = {};
+    const fractureObstacles = [];
     const clock = new THREE.Clock();
 
     const boardGroup = new THREE.Group();
@@ -1988,6 +1997,7 @@ export function initWizardChess() {
         if (d.mesh) scene.remove(d.mesh);
       }
       shatterDebris.length = 0;
+      marbleFracture.clear();
       impactFlashLight.intensity = 0;
       impactFlashLight.visible = true;
       if (activeDuelSavedCam) {
@@ -2367,6 +2377,114 @@ export function initWizardChess() {
       impactFlashLight.intensity = 7.5;
     }
 
+    function prefersReducedMotion() {
+      try {
+        return typeof window !== 'undefined' && !!window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      } catch {
+        return false;
+      }
+    }
+
+    // Geometric fracture runs only for the static Marble skin with animations on and no reduced-motion preference
+    function captureFractureAllowed(captured) {
+      return (
+        marbleFracture.enabled &&
+        activePieceSkin === 'marble' &&
+        !gameSettings.get().disablePieceAnimations &&
+        !prefersReducedMotion() &&
+        Boolean(captured && captured.mesh && marblePieceTemplates[captured.type])
+      );
+    }
+
+    function getFractureSource(type) {
+      if (!(type in fractureSourceByType)) {
+        let src = null;
+        try {
+          src = buildFractureSource(marblePieceTemplates[type].scene);
+        } catch (err) {
+          console.warn('Marble fracture source build failed:', err);
+        }
+        fractureSourceByType[type] = src;
+      }
+      return fractureSourceByType[type];
+    }
+
+    // Starts the Voronoi fracture in the worker when a capture move begins, seeded denser on the side the attacker comes from.
+    function prepareCaptureFracture(captured, attackerStart) {
+      if (!captureFractureAllowed(captured)) return 0;
+      const source = getFractureSource(captured.type);
+      if (!source) return 0;
+      const pivot = captured.mesh.userData.motionPivot || captured.mesh;
+      captured.mesh.updateMatrixWorld(true);
+      const target = captured.mesh.position;
+      const hx = target.x - attackerStart.x;
+      const hz = target.z - attackerStart.z;
+      const hl = Math.hypot(hx, hz) || 1;
+      const impactWorld = new THREE.Vector3(
+        target.x - (hx / hl) * PIECE_FOOTPRINT_RADIUS * 0.6,
+        BOARD_SURFACE_Y + (PIECE_HEIGHTS[captured.type] || 0.45) * 0.45,
+        target.z - (hz / hl) * PIECE_FOOTPRINT_RADIUS * 0.6
+      );
+      const impactLocal = impactWorld.clone().applyMatrix4(pivot.matrixWorld.clone().invert());
+      return marbleFracture.prepare(source, [impactLocal.x, impactLocal.y, impactLocal.z], 0.3);
+    }
+
+    // Capture burst: real fracture chunks pushed away from the attacker when ready, else the simple shard effect.
+    function spawnCaptureShatter(captured, shatterOrigin, attackerPos, fractureHandle) {
+      if (fractureHandle && captureFractureAllowed(captured)) {
+        const pivot = captured.mesh.userData.motionPivot || captured.mesh;
+        captured.mesh.updateMatrixWorld(true);
+        let hx = shatterOrigin.x - attackerPos.x;
+        let hz = shatterOrigin.z - attackerPos.z;
+        const hl = Math.hypot(hx, hz);
+        if (hl < 1e-4) {
+          hx = -Math.sin(captured.mesh.rotation.y);
+          hz = -Math.cos(captured.mesh.rotation.y);
+        } else {
+          hx /= hl;
+          hz /= hl;
+        }
+        const impactWorld = [
+          shatterOrigin.x - hx * PIECE_FOOTPRINT_RADIUS * 0.6,
+          BOARD_SURFACE_Y + (PIECE_HEIGHTS[captured.type] || 0.45) * 0.45,
+          shatterOrigin.z - hz * PIECE_FOOTPRINT_RADIUS * 0.6
+        ];
+        const spawned = marbleFracture.trigger(fractureHandle, {
+          outerMaterial: pieceMaterialFor(captured.color),
+          color: captured.color,
+          frame: pivot.matrixWorld.clone(),
+          impactWorld,
+          direction: [hx, hz]
+        });
+        if (spawned) {
+          impactFlashLight.position.set(shatterOrigin.x, shatterOrigin.y + 0.4, shatterOrigin.z);
+          impactFlashLight.intensity = 7.5;
+          return;
+        }
+      } else if (fractureHandle) {
+        marbleFracture.cancel(fractureHandle);
+      }
+      spawnStoneShatter(shatterOrigin, captured.color);
+    }
+
+    function collectFractureObstacles() {
+      fractureObstacles.length = 0;
+      for (let r = 0; r < 8; r++) {
+        for (let c = 0; c < 8; c++) {
+          const p = boardState[r][c];
+          if (p && p.mesh && p.mesh.parent) {
+            fractureObstacles.push({
+              x: p.mesh.position.x,
+              z: p.mesh.position.z,
+              radius: PIECE_FOOTPRINT_RADIUS,
+              top: BOARD_SURFACE_Y + (PIECE_HEIGHTS[p.type] || 0.45)
+            });
+          }
+        }
+      }
+      return fractureObstacles;
+    }
+
     // =========================================================================
     // Concrete 3D Piece Dimensions & Anti-Clipping Collision Constants
     // =========================================================================
@@ -2539,6 +2657,7 @@ export function initWizardChess() {
       if (isCapture && captured && captured.mesh) {
         captured.mesh.rotation.y = Math.atan2(-dx, -dz);
       }
+      const fractureHandle = isCapture ? prepareCaptureFracture(captured, startPos) : 0;
 
       // Full Concrete Standoff Distance for Melee Strike (0.36m for multi-square captures, scaled to 0.76*dist for 1-square captures so attacker always steps forward)
       const stopOffset = duelCapture ? Math.min(MELEE_STANDOFF, dist * 0.76) : 0;
@@ -3048,7 +3167,7 @@ export function initWizardChess() {
               shatterTriggered = true;
               const shatterOrigin = captured.mesh.position.clone();
               scene.remove(captured.mesh);
-              spawnStoneShatter(shatterOrigin, captured.color);
+              spawnCaptureShatter(captured, shatterOrigin, piece.mesh.position, fractureHandle);
             }
           }
           if (isCastling && castleRook && castleRook.mesh) {
@@ -3194,7 +3313,7 @@ export function initWizardChess() {
               if (captured && captured.mesh) {
                 const shatterOrigin = captured.mesh.position.clone();
                 scene.remove(captured.mesh);
-                spawnStoneShatter(shatterOrigin, captured.color);
+                spawnCaptureShatter(captured, shatterOrigin, piece.mesh.position, fractureHandle);
               }
             }
 
@@ -4245,6 +4364,7 @@ export function initWizardChess() {
           if (d.mesh) scene.remove(d.mesh);
         }
         shatterDebris.length = 0;
+        marbleFracture.clear();
         impactFlashLight.intensity = 0;
         if (activeDuelSavedCam) {
           camera.position.copy(activeDuelSavedCam.pos);
@@ -6205,6 +6325,10 @@ export function initWizardChess() {
         impactFlashLight.intensity = Math.max(0, impactFlashLight.intensity - dt * 28);
       }
 
+      if (marbleFracture.activeCount > 0) {
+        marbleFracture.step(dt, collectFractureObstacles());
+      }
+
       for (let i = shatterDebris.length - 1; i >= 0; i--) {
         const d = shatterDebris[i];
         d.life -= dt;
@@ -6289,7 +6413,7 @@ export function initWizardChess() {
       }
       contactShadowPool.sync(activeShadowPieces, BOARD_SURFACE_Y);
 
-      if (isAnimatingMove || activeMoveTweens.length > 0 || shatterDebris.length > 0 || checkmateState.active) {
+      if (isAnimatingMove || activeMoveTweens.length > 0 || shatterDebris.length > 0 || marbleFracture.activeCount > 0 || checkmateState.active) {
         renderer.shadowMap.needsUpdate = true;
       }
 
