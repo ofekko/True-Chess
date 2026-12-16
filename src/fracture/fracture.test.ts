@@ -143,7 +143,9 @@ function sampleCenters(seed: number, n = 14): Vec3[] {
 
 function simulate(chunks: ChunkState[], seconds: number, fps = 60): void {
   const sim = new ChunkSimulator();
-  for (let i = 0; i < Math.round(seconds * fps); i++) sim.advance(chunks, 1 / fps, 0.775);
+  // Synthetic chunks start near the origin; an unbounded board keeps these tests about launch + contact only
+  const tuning = { ...DEFAULT_FRACTURE_TUNING, groundHalfExtent: 100 };
+  for (let i = 0; i < Math.round(seconds * fps); i++) sim.advance(chunks, 1 / fps, 0.775, [], tuning);
 }
 
 test('chunk physics is deterministic for a seed and frame-rate independent', () => {

@@ -28,6 +28,8 @@ export interface FractureTuning {
   sizeSpeedExponent: number;
   sizeSpeedMin: number;
   sizeSpeedMax: number;
+  /** Hard cap on horizontal launch speed (m/s) so tiny chips near the impact stay on or near the board. */
+  maxLaunchSpeed: number;
   liftMin: number;
   liftMax: number;
   spinMax: number;
@@ -59,6 +61,7 @@ export const DEFAULT_FRACTURE_TUNING: FractureTuning = {
   sizeSpeedExponent: 0.4,
   sizeSpeedMin: 0.75,
   sizeSpeedMax: 1.3,
+  maxLaunchSpeed: 2.1,
   liftMin: 0.6,
   liftMax: 1.15,
   spinMax: 12,
@@ -153,7 +156,10 @@ export function launchChunk(input: LaunchInput, rng: () => number, tuning: Fract
   const ux = Math.sin(baseAngle + fan);
   const uz = Math.cos(baseAngle + fan);
   const falloff = Math.exp(-dist / Math.max(1e-4, tuning.falloffDistance));
-  const speed = (tuning.baseSpeed + tuning.impactSpeed * falloff) * sizeSpeedFactor(input.size, tuning) * (0.85 + 0.3 * rng());
+  const speed = Math.min(
+    tuning.maxLaunchSpeed,
+    (tuning.baseSpeed + tuning.impactSpeed * falloff) * sizeSpeedFactor(input.size, tuning) * (0.85 + 0.3 * rng())
+  );
   const lift = (tuning.liftMin + (tuning.liftMax - tuning.liftMin) * rng()) * (0.6 + 0.4 * falloff);
   // Random spin axis, magnitude grows with the hit strength
   let ax = rng() * 2 - 1;
