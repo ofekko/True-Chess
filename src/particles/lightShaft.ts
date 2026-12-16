@@ -34,7 +34,7 @@ float noise(vec2 p) {
 void main() {
   // uv.y: 0 at the board, 1 toward the light. Brightest just above the dust, gone well before the top.
   float along = smoothstep(0.0, 0.12, vUv.y) * pow(1.0 - vUv.y, 1.6);
-  float across = pow(vFacing, 2.2);
+  float across = pow(vFacing, 1.5);
   float n = noise(vec2(vUv.x * 9.0, vUv.y * 2.5 - uTime * 0.18)) * 0.6 + noise(vec2(vUv.x * 23.0 + uTime * 0.05, vUv.y * 6.0)) * 0.4;
   float a = uIntensity * along * across * mix(0.45, 1.0, n);
   gl_FragColor = vec4(uColor * a, 1.0);
@@ -43,7 +43,7 @@ void main() {
 }
 `;
 
-export const SHAFT_PEAK = 0.14;
+export const SHAFT_PEAK = 0.3;
 const SHAFT_LENGTH = 2.6;
 
 export class LightShaft {

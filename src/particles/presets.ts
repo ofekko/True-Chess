@@ -125,7 +125,7 @@ export const WORLD_PRESETS = {
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
     burst: [26, 34], shape: 'cone', spread: 0.85, speed: [0.3, 1.0], life: [1.2, 2.4],
-    size: [0.07, 0.13], opacity: [0.42, 0.62], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
+    size: [0.08, 0.15], opacity: [0.42, 0.62], sizeCurve: CURVE.billow, opacityCurve: CURVE.smoke,
     spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.12, dragLinear: 1.8, dragQuadratic: 4,
     groundCollide: true, bounce: 0.05, friction: 6,
   }),
