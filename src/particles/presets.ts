@@ -101,57 +101,57 @@ export const WORLD_PRESETS = {
   /** Faint marble dust shed behind a travelling piece (rate scales with its speed). */
   dragDust: preset({
     rate: 46, shape: 'cone', spread: 1.1, speed: [0.03, 0.12], life: [0.7, 1.4],
-    size: [0.006, 0.013], opacity: [0.14, 0.28], sizeCurve: CURVE.grow, opacityCurve: CURVE.fadeInOut,
-    spawnRadius: 0.07, spawnPlane: 'xz', spawnOnEdge: 0.6, gravityScale: 0.06, dragLinear: 2.4, dragQuadratic: 8,
+    size: [0.011, 0.02], opacity: [0.3, 0.5], sizeCurve: CURVE.grow, opacityCurve: CURVE.fadeInOut,
+    spawnRadius: 0.06, spawnPlane: 'xz', spawnOnEdge: 0, gravityScale: 0.06, dragLinear: 2.4, dragQuadratic: 8,
     groundCollide: true, bounce: 0.08, friction: 7, inheritVelocity: 0.12,
   }),
   /** Soft dust puff where a piece lands, thrown along its travel direction. */
   dropPuff: preset({
-    burst: [18, 26], shape: 'radial', speed: [0.18, 0.5], life: [0.7, 1.4],
-    size: [0.008, 0.018], opacity: [0.24, 0.42], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
-    spawnRadius: 0.13, spawnPlane: 'xz', spawnOnEdge: 0.85, gravityScale: 0.12, dragLinear: 3.2, dragQuadratic: 12,
+    burst: [22, 30], shape: 'radial', speed: [0.18, 0.5], life: [0.7, 1.4],
+    size: [0.018, 0.034], opacity: [0.4, 0.62], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
+    spawnRadius: 0.155, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.12, dragLinear: 3.2, dragQuadratic: 12,
     groundCollide: true, bounce: 0.05, friction: 9, inheritVelocity: 0.35,
   }),
   /** Small, precise ring of grit as the piece settles on its square. */
   snapBurst: preset({
     burst: [9, 13], shape: 'radial', speed: [0.14, 0.26], life: [0.22, 0.45],
-    size: [0.004, 0.0075], opacity: [0.45, 0.7], opacityCurve: CURVE.fadeOut,
-    spawnRadius: 0.15, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.4, dragLinear: 5, dragQuadratic: 0,
+    size: [0.009, 0.015], opacity: [0.7, 0.95], opacityCurve: CURVE.fadeOut,
+    spawnRadius: 0.152, spawnPlane: 'xz', spawnOnEdge: 1, gravityScale: 0.4, dragLinear: 5, dragQuadratic: 0,
     groundCollide: true, bounce: 0.1, friction: 10, glintShare: 0.25,
   }),
   /** Fine marble dust thrown back from a capture (complements the fracture chunks). */
   captureDust: preset({
     burst: [44, 60], shape: 'cone', spread: 0.95, speed: [0.25, 1.0], life: [0.9, 1.9],
-    size: [0.006, 0.019], opacity: [0.22, 0.45], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
+    size: [0.014, 0.032], opacity: [0.36, 0.6], sizeCurve: CURVE.puff, opacityCurve: CURVE.fadeOut,
     spawnRadius: 0.1, spawnOnEdge: 0, gravityScale: 0.3, dragLinear: 2.0, dragQuadratic: 7,
     groundCollide: true, bounce: 0.1, friction: 6,
   }),
   /** A few soft firelit glimmers riding the capture dust. */
   captureGlint: preset({
     burst: [4, 7], shape: 'cone', spread: 1.2, speed: [0.35, 0.85], life: [0.35, 0.75],
-    size: [0.011, 0.018], opacity: [0.5, 0.8], sizeCurve: CURVE.shrink, opacityCurve: CURVE.glint,
+    size: [0.022, 0.034], opacity: [0.65, 0.9], sizeCurve: CURVE.shrink, opacityCurve: CURVE.glint,
     spawnRadius: 0.08, gravityScale: 0.45, dragLinear: 1.6, glintShare: 1,
   }),
   /** Delicate converge at the base of a piece when it is selected. */
   selectConverge: preset({
-    burst: [12, 16], shape: 'converge', life: [0.42, 0.6], size: [0.004, 0.0075], opacity: [0.3, 0.5],
-    sizeCurve: CURVE.shrink, opacityCurve: CURVE.gather, spawnRadius: 0.2, spawnPlane: 'xz', spawnOnEdge: 1, glintShare: 0.35,
+    burst: [12, 16], shape: 'converge', life: [0.42, 0.6], size: [0.008, 0.013], opacity: [0.4, 0.6],
+    sizeCurve: CURVE.shrink, opacityCurve: CURVE.gather, spawnRadius: 0.26, spawnPlane: 'xz', spawnOnEdge: 1, glintShare: 0.35,
   }),
   /** Barely-there motes rising around a hovered interactive piece or legal square. */
   hoverMote: preset({
     rate: 2.6, shape: 'cone', spread: 0.5, speed: [0.01, 0.03], life: [1.4, 2.4],
-    size: [0.004, 0.0065], opacity: [0.1, 0.2], opacityCurve: CURVE.fadeInOut,
-    spawnRadius: 0.13, spawnPlane: 'xz', spawnOnEdge: 0.4, gravityScale: -0.004, dragLinear: 2.5, glintShare: 0.4,
+    size: [0.007, 0.011], opacity: [0.16, 0.3], opacityCurve: CURVE.fadeInOut,
+    spawnRadius: 0.17, spawnPlane: 'xz', spawnOnEdge: 0.8, gravityScale: -0.004, dragLinear: 2.5, glintShare: 0.4,
   }),
   /** Long press: dust slowly gathering toward the pressed point. */
   holdGather: preset({
-    rate: 22, shape: 'converge', life: [0.55, 0.8], size: [0.0035, 0.006], opacity: [0.2, 0.36],
+    rate: 22, shape: 'converge', life: [0.55, 0.8], size: [0.007, 0.011], opacity: [0.28, 0.45],
     sizeCurve: CURVE.shrink, opacityCurve: CURVE.gather, spawnRadius: 0.22, spawnPlane: null, glintShare: 0.3,
   }),
   /** Long press released: a soft outward breath of the gathered dust. */
   holdRelease: preset({
-    burst: [10, 14], shape: 'radial', speed: [0.1, 0.22], life: [0.4, 0.75], size: [0.004, 0.007],
-    opacity: [0.25, 0.4], opacityCurve: CURVE.fadeOut, spawnRadius: 0.03, dragLinear: 3, glintShare: 0.3,
+    burst: [10, 14], shape: 'radial', speed: [0.1, 0.22], life: [0.4, 0.75], size: [0.007, 0.012],
+    opacity: [0.34, 0.5], opacityCurve: CURVE.fadeOut, spawnRadius: 0.03, dragLinear: 3, glintShare: 0.3,
   }),
 } as const;
 

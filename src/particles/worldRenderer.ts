@@ -33,6 +33,10 @@ void main() {
   float px = max(1.0, basePx) + len;
   gl_PointSize = px;
   clip.xy -= dir * (len * 0.5) / (0.5 * uViewport) * clip.w;
+  // Depth-test the sprite as a sphere's front face, not its centre plane, so dust resting on the board
+  // is not half-clipped by the surface it lies on
+  vec4 front = projectionMatrix * vec4(mv.xy, mv.z + aSizeAlpha.x * 0.6, 1.0);
+  clip.z = front.z / front.w * clip.w;
   gl_Position = clip;
   vDir = dir;
   vRatio = max(1.0, basePx) / px;
@@ -56,7 +60,8 @@ void main() {
   float across = dot(c, vec2(-vDir.y, vDir.x)) / vRatio;
   float d2 = along * along + across * across;
   if (d2 >= 1.0) discard;
-  float a = vColor.a * exp(-d2 * 3.0) * (1.0 - d2);
+  float f = 1.0 - d2;
+  float a = vColor.a * f * sqrt(f);
   gl_FragColor = vec4(vColor.rgb, 1.0);
   #include <tonemapping_fragment>
   #include <colorspace_fragment>

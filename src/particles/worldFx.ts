@@ -22,6 +22,8 @@ export function marbleDustFor(color: SideColor): Rgb {
 export interface WorldFxOptions {
   scene: THREE.Scene;
   groundY: number;
+  /** Piece pedestal radius: trails start at its trailing edge rather than hidden under the base. */
+  footprintRadius: number;
   seed?: number;
 }
 
@@ -32,6 +34,7 @@ export class WorldParticleFx {
   readonly engine: ParticleEngine;
   readonly renderer: WorldParticleRenderer;
   private readonly groundY: number;
+  private readonly footprint: number;
   private readonly params = createEmitParams();
   private readonly trailAcc = new EmitterAccumulator();
   private readonly hoverAcc = new EmitterAccumulator();
@@ -55,6 +58,7 @@ export class WorldParticleFx {
 
   constructor(opts: WorldFxOptions) {
     this.groundY = opts.groundY;
+    this.footprint = opts.footprintRadius;
     this.engine = new ParticleEngine({
       capacity: WORLD_PARTICLE_CAPACITY,
       env: { gravityY: -9.81, groundY: opts.groundY + 0.002, restSpeed: 0.03 },
@@ -208,9 +212,11 @@ export class WorldParticleFx {
     const n = this.engine.rateCount(this.trailAcc, WORLD_PRESETS.dragDust, dt, rateScale);
     if (n <= 0) return;
     const p = this.colourParams(this.moverColor);
-    p.dirX = -this.velX / speed; p.dirY = this.airborne ? -0.6 : 0.55; p.dirZ = -this.velZ / speed;
-    p.velX = this.velX; p.velY = this.airborne ? 0 : 0; p.velZ = this.velZ;
-    this.count('dragDust', this.engine.emit(WORLD_PRESETS.dragDust, x, this.airborne ? y + 0.01 : this.groundY + 0.006, z, p, n));
+    const bx = -this.velX / speed, bz = -this.velZ / speed;
+    p.dirX = bx; p.dirY = this.airborne ? -0.6 : 0.55; p.dirZ = bz;
+    p.velX = this.velX; p.velY = 0; p.velZ = this.velZ;
+    const back = this.footprint * (this.airborne ? 0.5 : 1.05);
+    this.count('dragDust', this.engine.emit(WORLD_PRESETS.dragDust, x + bx * back, this.airborne ? y + 0.01 : this.groundY + 0.006, z + bz * back, p, n));
   }
 
   private ambient(dt: number): void {

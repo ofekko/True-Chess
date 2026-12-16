@@ -863,7 +863,7 @@ export function initWizardChess() {
     });
     const fractureSourceByType = {};
     // Particle effects (visual only): marble dust, glimmers and motes on board interactions; see src/particles
-    const worldFx = new WorldParticleFx({ scene, groundY: BOARD_SURFACE_Y });
+    const worldFx = new WorldParticleFx({ scene, groundY: BOARD_SURFACE_Y, footprintRadius: 0.145 });
     function syncParticleMode() {
       const s = gameSettings.get();
       const reduced = prefersReducedMotion();
