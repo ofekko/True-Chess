@@ -43,7 +43,7 @@ void main() {
 }
 `;
 
-export const SHAFT_PEAK = 0.45;
+export const SHAFT_PEAK = 0.6;
 const SHAFT_LENGTH = 2.6;
 
 export class LightShaft {

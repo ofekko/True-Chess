@@ -113,8 +113,8 @@ void main() {
     vec3 n = normalize(vec3(vC * 0.85, sqrt(max(0.0, 1.0 - r2 * 0.72))));
     float key = clamp((dot(n, uLightV) + 0.45) / 1.45, 0.0, 1.0);
     // Dense cores self-shadow a little; the underside (view-space down) sits in the board's shade
-    float self = mix(1.0, 0.72, tex.a);
-    float under = mix(0.78, 1.0, clamp(vC.y * 0.5 + 0.5, 0.0, 1.0));
+    float self = mix(1.0, 0.6, tex.a);
+    float under = mix(0.65, 1.0, clamp(vC.y * 0.5 + 0.5, 0.0, 1.0));
     rgb = vColor.rgb * tex.rgb * (uAmb + uKey * key * self) * under;
   }
   // Soft edges: fade where the card meets the board plane (always) and any surface behind it (depth texture)

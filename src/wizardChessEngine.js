@@ -6642,7 +6642,7 @@ export function initWizardChess() {
       const fn = Math.max(1e-4, fr * 0.2126 + fg * 0.7152 + fb * 0.0722);
       const hn = Math.max(1e-4, hc.r * 0.2126 + hc.g * 0.7152 + hc.b * 0.0722);
       // Dust cards: ambient (sky + firelight) everywhere, plus the key light on their lit side
-      const sky = 0.36, fire = 0.2 * flick;
+      const sky = 0.3, fire = 0.18 * flick;
       const amb = particleLightTmp.amb, key = particleLightTmp.key, dir = particleLightTmp.dir, glint = particleLightTmp.glint;
       amb[0] = (hc.r / hn) * sky + (fr / fn) * fire;
       amb[1] = (hc.g / hn) * sky + (fg / fn) * fire;
