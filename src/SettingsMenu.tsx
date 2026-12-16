@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from 'react';
 import {
+  BOARD_SKIN_OPTIONS,
   DIFFICULTY_LEVEL_OPTIONS,
   PARTICLE_EFFECTS_OPTIONS,
   PIECE_SKIN_OPTIONS,
@@ -213,8 +214,25 @@ export default function SettingsMenu() {
               ))}
             </select>
           </div>
+          <div className="settings-row">
+            <label className="settings-label" htmlFor="settings-board-skin">
+              Board
+            </label>
+            <select
+              className="hud-select settings-select"
+              id="settings-board-skin"
+              value={settings.boardSkin}
+              onChange={(e) => gameSettings.setBoardSkin(e.target.value)}
+            >
+              {BOARD_SKIN_OPTIONS.map((opt) => (
+                <option key={opt.id} value={opt.id}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
           <div className="settings-hint">
-            Marble is a polished static set; Animated is the rigged stone set. Switching applies right away, or as soon as a move in progress finishes.
+            Marble is a polished static set; Animated is the rigged stone set; Sculpted sets come in four finishes. Board and pieces can be mixed freely. Sculpted textures download when first chosen, and the current look stays until they are ready. Piece changes apply right away, or as soon as a move in progress finishes.
           </div>
 
           <div className="settings-section-label">AI strength</div>

@@ -6619,6 +6619,9 @@ export function initWizardChess() {
         aiLevels: { w: getAiLevel('w'), b: getAiLevel('b') },
         pieceSkin: activePieceSkin,
         pieceSkinPendingRebuild: pendingPieceSkinRebuild,
+        boardSkin: activeBoardSkin,
+        sculptedFinishesLoaded: sculptedFinishes.liveFinishes(),
+        fractureStats: { ...marbleFracture.stats },
         marbleSkinLoaded: Object.keys(marblePieceTemplates).length === PIECE_TYPES.length,
         pieceVisuals: boardState.flat().filter(Boolean).map((p) => `${p.color}${p.type}:${p.mixer ? 'rigged' : 'static'}`),
         aiThinking,
@@ -6809,6 +6812,12 @@ export function initWizardChess() {
     });
 
     window.wizardChess.getParticleState = () => ({ world: worldFx.stats(), ui: uiParticles.stats() });
+    // Test hook: client (CSS px) coordinates of a square's centre on the playing surface
+    window.wizardChess.squareToClient = (r, c) => {
+      const p = boardToWorld(r, c).project(camera);
+      const rect = renderer.domElement.getBoundingClientRect();
+      return { x: rect.left + ((p.x + 1) / 2) * rect.width, y: rect.top + ((1 - p.y) / 2) * rect.height };
+    };
     window.wizardChess.stepBy = (seconds, steps = 24) => {
       const subDt = seconds / steps;
       for (let i = 0; i < steps; i++) {
