@@ -1,0 +1,73 @@
+{
+  "errors": [],
+  "scenes": {
+    "ui": {
+      "world": {
+        "alive": 0,
+        "peakAlive": 0,
+        "spawnedTotal": 0,
+        "densityScale": 1,
+        "emissionScale": 1,
+        "mode": "normal",
+        "quality": "full",
+        "drawVisible": false,
+        "counts": {}
+      },
+      "ui": {
+        "alive": 30,
+        "peakAlive": 128,
+        "spawnedTotal": 206,
+        "quality": "full",
+        "densityScale": 1,
+        "looping": true,
+        "counts": {
+          "tap": 55,
+          "panelConverge": 60,
+          "toggleLock": 31,
+          "panelDissolve": 60
+        }
+      }
+    },
+    "uiIdle": {
+      "alive": 0,
+      "peakAlive": 128,
+      "spawnedTotal": 206,
+      "quality": "full",
+      "densityScale": 1,
+      "looping": false,
+      "counts": {
+        "tap": 55,
+        "panelConverge": 60,
+        "toggleLock": 31,
+        "panelDissolve": 60
+      }
+    }
+  },
+  "final": {
+    "world": {
+      "alive": 0,
+      "peakAlive": 0,
+      "spawnedTotal": 0,
+      "densityScale": 1,
+      "emissionScale": 1,
+      "mode": "normal",
+      "quality": "full",
+      "drawVisible": false,
+      "counts": {}
+    },
+    "ui": {
+      "alive": 94,
+      "peakAlive": 128,
+      "spawnedTotal": 300,
+      "quality": "full",
+      "densityScale": 1,
+      "looping": true,
+      "counts": {
+        "tap": 78,
+        "panelConverge": 90,
+        "toggleLock": 42,
+        "panelDissolve": 90
+      }
+    }
+  }
+}
