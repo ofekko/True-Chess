@@ -35,10 +35,14 @@ SQ = 6.35          # source square size (cm)
 C0 = -22.225       # centre of the first source square
 TOP = 1.0804599523544312  # source board surface height
 TYPES = ['pawn', 'rook', 'knight', 'bishop', 'queen', 'king']
-SEP_NAME = {'pawn': 'Pawn', 'rook': 'Rook', 'knight': 'Knight', 'bishop': 'Bishop', 'queen': 'Queen', 'king': 'King'}
-# (source mesh index in hq-board-pieces.glb, file, rank) of a WHITE piece of each type
-WHITE_SRC = {'pawn': (0, 0, 1), 'knight': (0, 1, 0), 'bishop': (0, 2, 0), 'queen': (0, 3, 0), 'king': (0, 4, 0), 'rook': (1, 0, 0)}
-BLACK_SRC = {'pawn': (0, 0, 6), 'knight': (0, 1, 7), 'bishop': (0, 2, 7), 'queen': (0, 3, 7), 'king': (0, 4, 7), 'rook': (1, 0, 7)}
+# hq-separated.glb node holding each piece type's mesh. The nodes named 'King' and 'Queen' are reversed in
+# HQ's file (confirmed by HQ): 'Queen' is the taller cross-topped king, 'King' the shorter coronet queen.
+SEP_NAME = {'pawn': 'Pawn', 'rook': 'Rook', 'knight': 'Knight', 'bishop': 'Bishop', 'queen': 'King', 'king': 'Queen'}
+# (source mesh index in hq-board-pieces.glb, file, rank) of a WHITE / BLACK piece of each type, by board
+# position. hq-board-pieces.glb has the same swap: the cross-topped king stands on the d-file (queen's
+# square) and the coronet queen on the e-file (king's square), so king/queen read from each other's square.
+WHITE_SRC = {'pawn': (0, 0, 1), 'knight': (0, 1, 0), 'bishop': (0, 2, 0), 'queen': (0, 4, 0), 'king': (0, 3, 0), 'rook': (1, 0, 0)}
+BLACK_SRC = {'pawn': (0, 0, 6), 'knight': (0, 1, 7), 'bishop': (0, 2, 7), 'queen': (0, 4, 7), 'king': (0, 3, 7), 'rook': (1, 0, 7)}
 
 # sha256 prefixes of HQ's raw textures -> role
 FINISHES = {
