@@ -11,6 +11,8 @@ import {
   PIECE_SKIN_OPTIONS,
   BOARD_SKIN_OPTIONS,
   resolveCapturePresentation,
+  normalizeMotionBlurIntensity,
+  DEFAULT_MOTION_BLUR_INTENSITY,
   type KeyValueStorage,
 } from './gameSettings.ts';
 import { normalizeDifficultyId } from '../chess/stockfishProtocol.ts';
@@ -201,4 +203,67 @@ test('board skin: existing users (no stored key) keep classic; persists and vali
   assert.equal(store.get().boardSkin, 'classic');
   assert.equal(notified, 2);
   assert.doesNotThrow(() => createGameSettingsStore(throwingStorage).setBoardSkin('walnut-oak'));
+});
+
+test('realistic lighting: ON by default (existing users without the key get it), persists OFF', () => {
+  assert.equal(loadGameSettings(memoryStorage()).realisticLighting, true);
+  assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.realisticLighting]: 'banana' })).realisticLighting, true);
+  const storage = memoryStorage();
+  const store = createGameSettingsStore(storage);
+  let calls = 0;
+  store.subscribe(() => calls++);
+  store.setRealisticLighting(false);
+  assert.equal(store.get().realisticLighting, false);
+  assert.equal(storage.data[SETTINGS_KEYS.realisticLighting], 'false');
+  assert.equal(loadGameSettings(storage).realisticLighting, false);
+  store.setRealisticLighting(false);
+  assert.equal(calls, 1, 'no notification when the value does not change');
+  store.setRealisticLighting(true);
+  assert.equal(loadGameSettings(storage).realisticLighting, true);
+});
+
+test('motion blur: OFF by default with subtle intensity, toggle and intensity persist independently', () => {
+  const d = loadGameSettings(memoryStorage());
+  assert.equal(d.motionBlur, false);
+  assert.equal(d.motionBlurIntensity, DEFAULT_MOTION_BLUR_INTENSITY);
+  assert.equal(DEFAULT_MOTION_BLUR_INTENSITY, 0.35);
+  const storage = memoryStorage();
+  const store = createGameSettingsStore(storage);
+  store.setMotionBlur(true);
+  store.setMotionBlurIntensity(0.6);
+  const r = loadGameSettings(storage);
+  assert.equal(r.motionBlur, true);
+  assert.equal(r.motionBlurIntensity, 0.6);
+  store.setMotionBlur(false);
+  const r2 = loadGameSettings(storage);
+  assert.equal(r2.motionBlur, false);
+  assert.equal(r2.motionBlurIntensity, 0.6, 'intensity is kept for the next time blur is switched on');
+  assert.equal(r2.realisticLighting, true, 'other settings untouched');
+});
+
+test('motion blur intensity normalisation: clamps, snaps to 0.05 steps, bad values fall back to the default', () => {
+  assert.equal(normalizeMotionBlurIntensity(0.35), 0.35);
+  assert.equal(normalizeMotionBlurIntensity('0.5'), 0.5);
+  assert.equal(normalizeMotionBlurIntensity(0.33), 0.35);
+  assert.equal(normalizeMotionBlurIntensity(0.71), 0.7);
+  assert.equal(normalizeMotionBlurIntensity(-3), 0);
+  assert.equal(normalizeMotionBlurIntensity(7), 1);
+  assert.equal(normalizeMotionBlurIntensity('1e9'), 1);
+  for (const bad of [null, undefined, '', '  ', 'NaN', 'abc', NaN, Infinity, {}, []]) {
+    assert.equal(normalizeMotionBlurIntensity(bad), DEFAULT_MOTION_BLUR_INTENSITY, String(bad));
+  }
+  const s = loadGameSettings(memoryStorage({ [SETTINGS_KEYS.motionBlurIntensity]: 'garbage', [SETTINGS_KEYS.motionBlur]: 'yes' }));
+  assert.equal(s.motionBlurIntensity, DEFAULT_MOTION_BLUR_INTENSITY);
+  assert.equal(s.motionBlur, false, "only 'true' turns it on");
+});
+
+test('new visual settings survive blocked storage (in-memory only)', () => {
+  const s = loadGameSettings(throwingStorage);
+  assert.equal(s.realisticLighting, true);
+  assert.equal(s.motionBlur, false);
+  const store = createGameSettingsStore(throwingStorage);
+  store.setMotionBlur(true);
+  store.setMotionBlurIntensity(0.2);
+  store.setRealisticLighting(false);
+  assert.deepEqual([store.get().motionBlur, store.get().motionBlurIntensity, store.get().realisticLighting], [true, 0.2, false]);
 });
