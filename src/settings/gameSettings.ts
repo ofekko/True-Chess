@@ -50,6 +50,20 @@ export function normalizeParticleEffects(value: unknown): ParticleEffects {
   return value === 'full' || value === 'subtle' || value === 'off' ? value : DEFAULT_PARTICLE_EFFECTS;
 }
 
+/**
+ * Motion blur strength, 0..1 (a fraction of a film shutter: 1 = the full frame interval). The UI slider
+ * steps by 0.05; 0.35 reads as "subtle" and is what the blur starts at when first switched on.
+ */
+export const DEFAULT_MOTION_BLUR_INTENSITY = 0.35;
+export const MOTION_BLUR_INTENSITY_STEP = 0.05;
+
+export function normalizeMotionBlurIntensity(value: unknown): number {
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() !== '' ? Number(value) : NaN;
+  if (!Number.isFinite(n)) return DEFAULT_MOTION_BLUR_INTENSITY;
+  const clamped = Math.min(1, Math.max(0, n));
+  return Number((Math.round(clamped / MOTION_BLUR_INTENSITY_STEP) * MOTION_BLUR_INTENSITY_STEP).toFixed(2));
+}
+
 export const SETTINGS_KEYS = {
   cinematicOverrideFreeCam: 'wizard_chess_cinematic_override_free_cam',
   aiLevelWhite: 'wizard_chess_ai_level_white',
@@ -60,6 +74,11 @@ export const SETTINGS_KEYS = {
   disablePieceAnimations: 'wizard_chess_disable_piece_animations',
   disableCinematicCaptures: 'wizard_chess_disable_cinematic_captures',
   particleEffects: 'wizard_chess_particle_effects',
+  /** Added with realistic lighting; absent for existing users, who get it on (it only applies on hardware GPUs). */
+  realisticLighting: 'wizard_chess_realistic_lighting',
+  /** Added with motion blur; absent means off. */
+  motionBlur: 'wizard_chess_motion_blur',
+  motionBlurIntensity: 'wizard_chess_motion_blur_intensity',
   /** Single-difficulty key written by earlier versions; used as the default for both sides. */
   legacyAiDifficulty: 'wizard_chess_ai_difficulty',
 } as const;
@@ -82,6 +101,12 @@ export interface GameSettings {
   disableCinematicCaptures: boolean;
   /** Full by default. */
   particleEffects: ParticleEffects;
+  /** On by default: area lights, scene-captured bounce light, ambient occlusion. Hardware GPUs only. */
+  realisticLighting: boolean;
+  /** Off by default. */
+  motionBlur: boolean;
+  /** 0..1, subtle (0.35) by default; only used while motion blur is on. */
+  motionBlurIntensity: number;
 }
 
 export const DIFFICULTY_LEVEL_OPTIONS: ReadonlyArray<{ id: DifficultyId; label: string }> = (
@@ -134,6 +159,11 @@ export function loadGameSettings(storage: KeyValueStorage | null = getDefaultSto
     disablePieceAnimations: safeGet(storage, SETTINGS_KEYS.disablePieceAnimations) === 'true',
     disableCinematicCaptures: safeGet(storage, SETTINGS_KEYS.disableCinematicCaptures) === 'true',
     particleEffects: normalizeParticleEffects(safeGet(storage, SETTINGS_KEYS.particleEffects)),
+    // ON unless explicitly stored as 'false'
+    realisticLighting: safeGet(storage, SETTINGS_KEYS.realisticLighting) !== 'false',
+    // OFF unless explicitly stored as 'true'
+    motionBlur: safeGet(storage, SETTINGS_KEYS.motionBlur) === 'true',
+    motionBlurIntensity: normalizeMotionBlurIntensity(safeGet(storage, SETTINGS_KEYS.motionBlurIntensity)),
   };
 }
 
@@ -153,6 +183,9 @@ export interface GameSettingsStore {
   setDisablePieceAnimations(value: boolean): void;
   setDisableCinematicCaptures(value: boolean): void;
   setParticleEffects(value: string): void;
+  setRealisticLighting(value: boolean): void;
+  setMotionBlur(value: boolean): void;
+  setMotionBlurIntensity(value: number | string): void;
 }
 
 export function createGameSettingsStore(
@@ -212,6 +245,19 @@ export function createGameSettingsStore(
       const id = normalizeParticleEffects(value);
       safeSet(storage, SETTINGS_KEYS.particleEffects, id);
       if (id !== state.particleEffects) commit({ ...state, particleEffects: id });
+    },
+    setRealisticLighting(value) {
+      safeSet(storage, SETTINGS_KEYS.realisticLighting, value ? 'true' : 'false');
+      if (Boolean(value) !== state.realisticLighting) commit({ ...state, realisticLighting: Boolean(value) });
+    },
+    setMotionBlur(value) {
+      safeSet(storage, SETTINGS_KEYS.motionBlur, value ? 'true' : 'false');
+      if (Boolean(value) !== state.motionBlur) commit({ ...state, motionBlur: Boolean(value) });
+    },
+    setMotionBlurIntensity(value) {
+      const v = normalizeMotionBlurIntensity(value);
+      safeSet(storage, SETTINGS_KEYS.motionBlurIntensity, String(v));
+      if (v !== state.motionBlurIntensity) commit({ ...state, motionBlurIntensity: v });
     },
   };
 }

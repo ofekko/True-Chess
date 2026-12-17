@@ -1172,6 +1172,27 @@ body.cinematic-ui-hidden #ai-negotiation-banner {
 }
 
 
+/* The panel scrolls when it is taller than the viewport; its rows must keep their height rather than shrink into each other */
+.settings-panel > * {
+  flex-shrink: 0;
+}
+
+.settings-range {
+  flex: 1 1 auto;
+  max-width: 180px;
+  min-height: 44px;
+  accent-color: var(--gold-bright);
+  cursor: pointer;
+}
+
+.settings-row.is-disabled {
+  opacity: 0.5;
+}
+
+.settings-row.is-disabled .settings-range {
+  cursor: not-allowed;
+}
+
 .settings-toggle.is-disabled {
   opacity: 0.5;
   cursor: not-allowed;

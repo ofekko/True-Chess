@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } fr
 import {
   BOARD_SKIN_OPTIONS,
   DIFFICULTY_LEVEL_OPTIONS,
+  MOTION_BLUR_INTENSITY_STEP,
   PARTICLE_EFFECTS_OPTIONS,
   PIECE_SKIN_OPTIONS,
   gameSettings,
@@ -233,6 +234,56 @@ export default function SettingsMenu() {
           </div>
           <div className="settings-hint">
             Marble is a polished static set; Animated is the rigged stone set; Sculpted sets come in four finishes. Board and pieces can be mixed freely. Sculpted textures download when first chosen, and the current look stays until they are ready. Piece changes apply right away, or as soon as a move in progress finishes.
+          </div>
+
+          <div className="settings-section-label">Graphics</div>
+          <label className="settings-toggle" htmlFor="settings-realistic-lighting">
+            <input
+              type="checkbox"
+              role="switch"
+              id="settings-realistic-lighting"
+              checked={settings.realisticLighting}
+              onChange={(e) => gameSettings.setRealisticLighting(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Realistic lighting</span>
+              <span className="settings-hint">
+                Soft window light with long reflections, light bounced off the board and cathedral, and gentle shading where pieces meet the board. Hardware graphics only.
+              </span>
+            </span>
+          </label>
+
+          <label className="settings-toggle" htmlFor="settings-motion-blur">
+            <input
+              type="checkbox"
+              role="switch"
+              id="settings-motion-blur"
+              checked={settings.motionBlur}
+              onChange={(e) => gameSettings.setMotionBlur(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Motion blur</span>
+              <span className="settings-hint">
+                A light blur on moving pieces, flying fragments and camera moves. The board stays sharp when nothing moves.
+              </span>
+            </span>
+          </label>
+          <div className={'settings-row' + (settings.motionBlur ? '' : ' is-disabled')}>
+            <label className="settings-label" htmlFor="settings-motion-blur-intensity">
+              Blur strength
+            </label>
+            <input
+              type="range"
+              className="settings-range"
+              id="settings-motion-blur-intensity"
+              min={0.05}
+              max={1}
+              step={MOTION_BLUR_INTENSITY_STEP}
+              value={settings.motionBlurIntensity}
+              disabled={!settings.motionBlur}
+              aria-valuetext={Math.round(settings.motionBlurIntensity * 100) + '%'}
+              onChange={(e) => gameSettings.setMotionBlurIntensity(e.target.value)}
+            />
           </div>
 
           <div className="settings-section-label">AI strength</div>
