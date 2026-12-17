@@ -2562,37 +2562,58 @@ export function initWizardChess() {
       }
     }
 
+    // Glowing square highlights: HQ ring/disc textures (white RGB, luminance alpha, baked soft halo)
+    // on shared flat quads. HDR colour (> 1) feeds UnrealBloomPass on the GPU post path; toneMapped is
+    // off so the core stays crisp and bright on the software path, where the baked halo supplies the glow.
+    const HIGHLIGHT_HDR_GAIN = 2.2;
+    const highlightQuadGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+    const loadHighlightTexture = (url) => {
+      const tex = new THREE.TextureLoader().load(url);
+      tex.colorSpace = THREE.SRGBColorSpace;
+      tex.anisotropy = 4;
+      return tex;
+    };
+    const highlightRingTex = loadHighlightTexture('./assets/textures/highlight-ring.webp');
+    const highlightDiscTex = loadHighlightTexture('./assets/textures/highlight-disc.webp');
+    function makeHighlightMaterial(map, color, opacity = 1) {
+      return new THREE.MeshBasicMaterial({
+        map,
+        color: new THREE.Color(color).multiplyScalar(HIGHLIGHT_HDR_GAIN),
+        transparent: true,
+        opacity,
+        depthWrite: false,
+        toneMapped: false,
+        side: THREE.DoubleSide
+      });
+    }
+    const highlightMats = {
+      selected: makeHighlightMaterial(highlightRingTex, 0xf5d76e),
+      capture: makeHighlightMaterial(highlightRingTex, 0xe63946),
+      move: makeHighlightMaterial(highlightDiscTex, 0x4ea8de, 0.9)
+    };
+    // Quad sizes (world units): the ring core sits at ~0.75 of the quad half-size, the disc edge at ~0.73.
+    const HIGHLIGHT_RING_QUAD = 0.37;
+    const HIGHLIGHT_CAPTURE_QUAD = 0.385;
+    const HIGHLIGHT_DISC_QUAD = 0.18;
+    function addHighlight(mat, size, x, y, z) {
+      const mesh = new THREE.Mesh(highlightQuadGeo, mat);
+      mesh.scale.set(size, 1, size);
+      mesh.position.set(x, y, z);
+      mesh.renderOrder = 2;
+      squareHighlightsGroup.add(mesh);
+    }
+
     function showSquareHighlights(r, c, moves) {
       clearSquareHighlights();
-      const selGeo = new THREE.RingGeometry(0.115, 0.155, 32);
-      selGeo.rotateX(-Math.PI / 2);
-      const selMat = new THREE.MeshBasicMaterial({ color: 0xf5d76e, side: THREE.DoubleSide });
-      const selMesh = new THREE.Mesh(selGeo, selMat);
       const selPos = boardToWorld(r, c);
-      selMesh.position.set(selPos.x, BOARD_SURFACE_Y + 0.01, selPos.z);
-      squareHighlightsGroup.add(selMesh);
+      addHighlight(highlightMats.selected, HIGHLIGHT_RING_QUAD, selPos.x, BOARD_SURFACE_Y + 0.01, selPos.z);
 
       for (const m of moves) {
         const pos = boardToWorld(m.r, m.c);
         if (m.capture) {
-          const capGeo = new THREE.RingGeometry(0.12, 0.16, 32);
-          capGeo.rotateX(-Math.PI / 2);
-          const capMat = new THREE.MeshBasicMaterial({ color: 0xe63946, side: THREE.DoubleSide });
-          const capMesh = new THREE.Mesh(capGeo, capMat);
-          capMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.012, pos.z);
-          squareHighlightsGroup.add(capMesh);
+          addHighlight(highlightMats.capture, HIGHLIGHT_CAPTURE_QUAD, pos.x, BOARD_SURFACE_Y + 0.012, pos.z);
         } else {
-          const dotGeo = new THREE.CircleGeometry(0.06, 24);
-          dotGeo.rotateX(-Math.PI / 2);
-          const dotMat = new THREE.MeshBasicMaterial({
-            color: 0x4ea8de,
-            transparent: true,
-            opacity: 0.85,
-            side: THREE.DoubleSide
-          });
-          const dotMesh = new THREE.Mesh(dotGeo, dotMat);
-          dotMesh.position.set(pos.x, BOARD_SURFACE_Y + 0.01, pos.z);
-          squareHighlightsGroup.add(dotMesh);
+          addHighlight(highlightMats.move, HIGHLIGHT_DISC_QUAD, pos.x, BOARD_SURFACE_Y + 0.01, pos.z);
         }
       }
     }

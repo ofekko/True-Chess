@@ -676,8 +676,8 @@ export function createCathedralAtmosphere(
       uPixelRatio: { value: 1 },
       uColor: { value: new THREE.Color(0xe6dcc8) },
       uWarmColor: { value: new THREE.Color(0xffb070) },
-      uOpacity: { value: 0.56 },
-      uSize: { value: 0.034 }
+      uOpacity: { value: 0.34 },
+      uSize: { value: 0.026 }
     },
     vertexShader: /* glsl */ `
       attribute float aPhase;
@@ -698,7 +698,7 @@ export function createCathedralAtmosphere(
         gl_Position = projectionMatrix * mv;
         float depth = max(-mv.z, 0.05);
         // Never let motes blow up into big discs near the lens
-        gl_PointSize = clamp(uSize * uScale / depth, 1.5 * uPixelRatio, 6.5 * uPixelRatio);
+        gl_PointSize = clamp(uSize * uScale / depth, 1.0 * uPixelRatio, 5.0 * uPixelRatio);
         // Fade out smoothly as a mote approaches the camera
         float nearFade = smoothstep(0.4, 1.4, depth);
         float twinkle = 0.78 + 0.22 * sin(uTime * (0.7 + fract(ph * 0.37) * 0.6) + ph * 2.3);
@@ -717,9 +717,8 @@ export function createCathedralAtmosphere(
         float r = length(gl_PointCoord - 0.5) * 2.0;
         if (r >= 1.0) discard;
         // Soft radial falloff (bright core, long soft tail), no square edges
-        float a = pow(1.0 - r, 1.45) * (1.0 - smoothstep(0.55, 1.0, r));
+        float a = pow(1.0 - r, 1.8) * (1.0 - smoothstep(0.55, 1.0, r));
         vec3 col = mix(uColor, uWarmColor, vWarm * 0.7);
-        col *= 1.0 + 0.8 * pow(1.0 - r, 3.0);
         gl_FragColor = vec4(col, a * vFade * uOpacity);
         #include <tonemapping_fragment>
         #include <colorspace_fragment>
