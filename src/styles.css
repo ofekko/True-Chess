@@ -1172,6 +1172,11 @@ body.cinematic-ui-hidden #ai-negotiation-banner {
 }
 
 
+/* The panel scrolls when it is taller than the viewport; its rows must keep their height rather than shrink into each other */
+.settings-panel > * {
+  flex-shrink: 0;
+}
+
 .settings-range {
   flex: 1 1 auto;
   max-width: 180px;

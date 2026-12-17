@@ -12,9 +12,9 @@ import type { GeometryPrepass } from './geometryPrepass';
 
 export const AO_CONFIG = {
   /** World-space sample radius (metres): about a quarter of a board square, so it grounds piece bases and the board rim. */
-  radius: 0.07,
+  radius: 0.09,
   /** How strongly the film pass applies the occlusion (0..1). Kept low: grounding, not dirt. */
-  strength: 0.55,
+  strength: 0.7,
   /** Occlusion fades out between these view depths (metres) so distant cathedral surfaces stay clean. */
   fadeStart: 7,
   fadeEnd: 14,

@@ -180,7 +180,7 @@ export class MotionBlurPass extends Pass {
     this.rtTile = nearest();
     this.rtNeighbor = nearest();
     const mat = (fs: string, uniforms: Record<string, THREE.IUniform>, defines?: Record<string, number>) =>
-      new THREE.ShaderMaterial({ uniforms, defines, vertexShader: quadVS, fragmentShader: fs, depthTest: false, depthWrite: false });
+      new THREE.ShaderMaterial({ uniforms, ...(defines ? { defines } : {}), vertexShader: quadVS, fragmentShader: fs, depthTest: false, depthWrite: false });
     this.tileQuad = new FullScreenQuad(
       mat(tileMaxFS, { tMotion: { value: null }, uRes: { value: new THREE.Vector2() }, uK: { value: MOTION_TILE_PX }, uShutter: { value: 0 } })
     );

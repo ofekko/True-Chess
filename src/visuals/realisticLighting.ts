@@ -15,9 +15,9 @@ import * as THREE from 'three';
 
 export const REALISTIC_LIGHTING_CONFIG = {
   /** Cool daylight through a high clerestory window behind the board (north rose side). */
-  window: { color: 0xdbe6ff, intensity: 2.6, width: 2.8, height: 1.1, position: [-0.7, 3.5, -2.6], target: [0, 0.78, 0.15] },
+  window: { color: 0xdbe6ff, intensity: 4.0, width: 2.8, height: 1.1, position: [-0.7, 3.5, -2.6], target: [0, 0.78, 0.15] },
   /** Small warm panel from the player's side (south narthex), for long reflections down piece fronts. */
-  narthex: { color: 0xffd3a0, intensity: 1.1, width: 1.6, height: 0.55, position: [1.9, 2.5, 3.1], target: [0, 0.85, 0] },
+  narthex: { color: 0xffd3a0, intensity: 1.6, width: 1.6, height: 0.55, position: [1.9, 2.5, 3.1], target: [0, 0.85, 0] },
   /** Share of the flat hemisphere fill kept while the captured bounce supplies the rest. */
   hemiFillScale: 0.45,
   /** Share of the south fill directional light kept (the narthex panel takes over its role). */
