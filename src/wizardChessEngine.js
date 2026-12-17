@@ -2741,7 +2741,11 @@ export function initWizardChess() {
       worldFx.capture(shatterOrigin.x - hx * 0.05, y, shatterOrigin.z - hz * 0.05, hx, hz, captured.color, fractured);
     }
 
-    function spawnCaptureShatter(captured, shatterOrigin, attackerPos, fractureHandle) {
+    function spawnCaptureShatter(captured, shatterOrigin, attackerPos, fractureHandle, options = {}) {
+      moveSfxPlayer.playBreak();
+      if (!options.skipClangSameTick) {
+        moveSfxPlayer.playClang();
+      }
       if (fractureHandle && captureFractureAllowed(captured)) {
         const pivot = captured.mesh.userData.motionPivot || captured.mesh;
         captured.mesh.updateMatrixWorld(true);
@@ -3619,12 +3623,15 @@ export function initWizardChess() {
             }
 
             // Contact: weapon physically strikes defender
+            let contactClangThisFrame = false;
             if (
               !defenderFlinchTriggered &&
               (atkClipTime >= CONTACT_CLIP_TIME || elapsed >= tContact + 0.06)
             ) {
               defenderFlinchTriggered = true;
               if (captured) {
+                moveSfxPlayer.playClang();
+                contactClangThisFrame = true;
                 playPieceClip(captured, 'Shatter', false, 0.04);
                 impactFlashLight.position.set(
                   endPos.x - dirX * 0.08,
@@ -3643,7 +3650,9 @@ export function initWizardChess() {
               if (captured && captured.mesh) {
                 const shatterOrigin = captured.mesh.position.clone();
                 scene.remove(captured.mesh);
-                spawnCaptureShatter(captured, shatterOrigin, piece.mesh.position, fractureHandle);
+                spawnCaptureShatter(captured, shatterOrigin, piece.mesh.position, fractureHandle, {
+                  skipClangSameTick: contactClangThisFrame
+                });
               }
             }
 
@@ -5403,6 +5412,8 @@ export function initWizardChess() {
         if (fractured || !shouldFractureKing) return;
         fractured = true;
         activeKingFractureHandle = 0;
+        moveSfxPlayer.playBreak();
+        moveSfxPlayer.playClang();
         const pivot = kingPiece.mesh.userData.motionPivot || kingPiece.mesh;
         kingPiece.mesh.updateMatrixWorld(true);
         const fallenMid = new THREE.Vector3(

@@ -19,9 +19,18 @@ export const EVENT_SFX_FILES = {
   drag: 'assets/aistudio/drag_b4b18bb1.opus',
   notify: 'assets/aistudio/notify_99775d76.opus',
   bump: 'assets/aistudio/bump_b2b88dd0.opus',
+  clang: 'assets/aistudio/clang_8049320e.opus',
 } as const;
 
-export type EventSfxName = keyof typeof EVENT_SFX_FILES;
+export const BREAK_SFX_FILES = [
+  'assets/aistudio/break1_345af4fe.opus',
+  'assets/aistudio/break2_ffff202e.opus',
+  'assets/aistudio/break3_044f9df6.opus',
+  'assets/aistudio/break4_92eb8cbb.opus',
+] as const;
+
+export type SingleEventSfxName = keyof typeof EVENT_SFX_FILES;
+export type EventSfxName = SingleEventSfxName | 'break';
 
 /** Event sounds have a single variation, so each play gets a random playbackRate within 1 ± this fraction. */
 export const EVENT_SFX_PITCH_SPREAD = 0.05;
@@ -33,6 +42,12 @@ export function randomPlaybackRate(rng: () => number = Math.random, spread: numb
 /** Pieces bumping each other: wider pitch spread (±7%) plus volume jitter so repeats never sound identical. */
 export const BUMP_SFX_PITCH_SPREAD = 0.07;
 export const BUMP_SFX_VOLUME_JITTER = 0.15;
+
+/** Piece breaking & contact impact sounds: softer 0.42 stone break + muted clang, both pitch-varied (±7%). */
+export const BREAK_SFX_VOLUME = 0.42;
+export const CLANG_SFX_VOLUME = 0;
+export const BREAK_SFX_PITCH_SPREAD = 0.07;
+export const CLANG_SFX_PITCH_SPREAD = 0.07;
 
 /** Volume of the layered piece-travel sound. */
 export const DRAG_SFX_VOLUME = 0.3;
@@ -64,6 +79,7 @@ export interface MoveSfxStatus {
   eventPlayCount: number;
   lastEvent: EventSfxName | null;
   lastEventRate: number | null;
+  breakClips: { total: number; lastBreakIndex: number | null; lastBreakFile: string | null };
 }
 
 /**
@@ -113,9 +129,12 @@ function resolveAssetUrl(relativePath: string): string {
 export class MoveSfxPlayer {
   private readonly urls: string[];
   private readonly moveCount: number;
-  private readonly eventNames: EventSfxName[];
+  private readonly eventNames: SingleEventSfxName[];
+  private readonly breakFiles: readonly string[];
+  private readonly breakCount: number;
   private readonly rng: () => number;
   private readonly pickNextIndex: () => number;
+  private readonly pickNextBreakIndex: () => number;
   private rawBuffers: Array<ArrayBuffer | null>;
   private decodedBuffers: Array<AudioBuffer | null>;
   private htmlAudios: Array<HTMLAudioElement | null>;
@@ -129,19 +148,29 @@ export class MoveSfxPlayer {
   private eventPlayCount = 0;
   private lastEvent: EventSfxName | null = null;
   private lastEventRate: number | null = null;
+  private lastBreakIndex: number | null = null;
+  private lastBreakFile: string | null = null;
 
-  // Clips are stored move clips first, then event clips in EVENT_SFX_FILES key order.
+  // Clips are stored move clips first, then single event clips, then the 4 break variations.
   constructor(
     files: readonly string[] = MOVE_SFX_FILES,
-    eventFiles: Partial<Record<EventSfxName, string>> = EVENT_SFX_FILES,
-    rng: () => number = Math.random
+    eventFiles: Partial<Record<SingleEventSfxName, string>> = EVENT_SFX_FILES,
+    rng: () => number = Math.random,
+    breakFiles: readonly string[] = BREAK_SFX_FILES
   ) {
-    this.eventNames = (Object.keys(eventFiles) as EventSfxName[]).filter((name) => eventFiles[name]);
-    const allFiles = [...files, ...this.eventNames.map((name) => eventFiles[name] as string)];
+    this.eventNames = (Object.keys(eventFiles) as SingleEventSfxName[]).filter((name) => eventFiles[name]);
+    this.breakFiles = breakFiles;
+    this.breakCount = breakFiles.length;
+    const allFiles = [
+      ...files,
+      ...this.eventNames.map((name) => eventFiles[name] as string),
+      ...breakFiles,
+    ];
     this.moveCount = files.length;
     this.rng = rng;
     this.urls = allFiles.map(resolveAssetUrl);
     this.pickNextIndex = createMoveSfxSelector(files.length, rng);
+    this.pickNextBreakIndex = createMoveSfxSelector(breakFiles.length, rng);
     this.rawBuffers = Array.from({ length: allFiles.length }, () => null);
     this.decodedBuffers = Array.from({ length: allFiles.length }, () => null);
     this.htmlAudios = Array.from({ length: allFiles.length }, () => null);
@@ -254,6 +283,7 @@ export class MoveSfxPlayer {
     name: EventSfxName,
     options: { volume?: number; pitchSpread?: number } = {}
   ): number | null {
+    if (name === 'break') return this.playBreak(options);
     const idx = this.eventNames.indexOf(name);
     if (idx < 0) return null;
     const rate = randomPlaybackRate(this.rng, options.pitchSpread ?? EVENT_SFX_PITCH_SPREAD);
@@ -261,9 +291,10 @@ export class MoveSfxPlayer {
     this.lastEvent = name;
     this.lastEventRate = rate;
 
-    if (this.muted) return rate;
+    const volume = Math.max(0, Math.min(1, options.volume ?? 0.7));
+    if (this.muted || volume <= 0) return rate;
 
-    this.startClip(this.moveCount + idx, Math.max(0, Math.min(1, options.volume ?? 0.7)), rate);
+    this.startClip(this.moveCount + idx, volume, rate);
     return rate;
   }
 
@@ -281,6 +312,33 @@ export class MoveSfxPlayer {
     return this.playEventSound('bump', {
       volume: (options.volume ?? 0.15) * jitter,
       pitchSpread: BUMP_SFX_PITCH_SPREAD,
+    });
+  }
+  /** Randomly selects among the 4 break variations with randomized pitch on each shatter. */
+  public playBreak(options: { volume?: number; pitchSpread?: number } = {}): number | null {
+    if (this.breakCount === 0) return null;
+    const breakIdx = this.pickNextBreakIndex();
+    const rate = randomPlaybackRate(this.rng, options.pitchSpread ?? BREAK_SFX_PITCH_SPREAD);
+    this.eventPlayCount += 1;
+    this.lastEvent = 'break';
+    this.lastEventRate = rate;
+    this.lastBreakIndex = breakIdx;
+    this.lastBreakFile = this.breakFiles[breakIdx] ?? null;
+
+    if (this.muted) return rate;
+
+    this.startClip(
+      this.moveCount + this.eventNames.length + breakIdx,
+      Math.max(0, Math.min(1, options.volume ?? BREAK_SFX_VOLUME)),
+      rate
+    );
+    return rate;
+  }
+  /** Subtle weapon/stone contact ring played on capture impact. */
+  public playClang(options: { volume?: number; pitchSpread?: number } = {}) {
+    return this.playEventSound('clang', {
+      volume: options.volume ?? CLANG_SFX_VOLUME,
+      pitchSpread: options.pitchSpread ?? CLANG_SFX_PITCH_SPREAD,
     });
   }
   /** Preloaded and exposed, but intentionally not triggered anywhere in the game yet. */
@@ -337,13 +395,18 @@ export class MoveSfxPlayer {
       lastPlayedFile: this.lastPlayedFile,
       muted: this.muted,
       eventClips: {
-        total: this.eventNames.length,
+        total: this.eventNames.length + this.breakCount,
         loaded: this.rawBuffers.slice(this.moveCount).filter(Boolean).length,
         decoded: this.decodedBuffers.slice(this.moveCount).filter(Boolean).length,
       },
       eventPlayCount: this.eventPlayCount,
       lastEvent: this.lastEvent,
       lastEventRate: this.lastEventRate,
+      breakClips: {
+        total: this.breakCount,
+        lastBreakIndex: this.lastBreakIndex,
+        lastBreakFile: this.lastBreakFile,
+      },
     };
   }
 }
