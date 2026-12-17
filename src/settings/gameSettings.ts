@@ -4,20 +4,37 @@ import {
   normalizeDifficultyId,
   type DifficultyId,
 } from '../chess/stockfishProtocol.ts';
+import { SCULPTED_FINISHES, isSculptedFinishId, type SculptedFinishId } from '../skins/skinRegistry.ts';
 
 export type SideColor = 'w' | 'b';
 
-/** Chess piece skins. 'marble' is the static textured set (default); 'animated' is the rigged stone set. */
-export type PieceSkin = 'marble' | 'animated';
+/**
+ * Chess piece skins. 'marble' is the static textured set (default); 'animated' is the rigged stone set;
+ * the sculpted finishes are HQ's sculpted models in four materials (src/skins/skinRegistry.ts).
+ */
+export type PieceSkin = 'marble' | 'animated' | SculptedFinishId;
 export const DEFAULT_PIECE_SKIN: PieceSkin = 'marble';
 export const PIECE_SKIN_OPTIONS: ReadonlyArray<{ id: PieceSkin; label: string }> = [
   { id: 'marble', label: 'Marble' },
   { id: 'animated', label: 'Animated' },
+  ...SCULPTED_FINISHES.map((f) => ({ id: f.id, label: 'Sculpted: ' + f.label })),
 ];
 
 /** Any stored or requested value that is not a known skin falls back to the default (marble). */
 export function normalizePieceSkin(value: unknown): PieceSkin {
-  return value === 'marble' || value === 'animated' ? value : DEFAULT_PIECE_SKIN;
+  return value === 'marble' || value === 'animated' || isSculptedFinishId(value) ? value : DEFAULT_PIECE_SKIN;
+}
+
+/** Board skins. 'classic' is the original tiled board with the gold rim (default). */
+export type BoardSkin = 'classic' | SculptedFinishId;
+export const DEFAULT_BOARD_SKIN: BoardSkin = 'classic';
+export const BOARD_SKIN_OPTIONS: ReadonlyArray<{ id: BoardSkin; label: string }> = [
+  { id: 'classic', label: 'Classic' },
+  ...SCULPTED_FINISHES.map((f) => ({ id: f.id, label: 'Sculpted: ' + f.label })),
+];
+
+export function normalizeBoardSkin(value: unknown): BoardSkin {
+  return value === 'classic' || isSculptedFinishId(value) ? value : DEFAULT_BOARD_SKIN;
 }
 
 /** Particle effects level: Full, Subtle (sparser, fainter) or Off. */
@@ -38,6 +55,8 @@ export const SETTINGS_KEYS = {
   aiLevelWhite: 'wizard_chess_ai_level_white',
   aiLevelBlack: 'wizard_chess_ai_level_black',
   pieceSkin: 'wizard_chess_piece_skin',
+  /** Added with the sculpted set; absent for existing users, who keep the classic board. */
+  boardSkin: 'wizard_chess_board_skin',
   disablePieceAnimations: 'wizard_chess_disable_piece_animations',
   disableCinematicCaptures: 'wizard_chess_disable_cinematic_captures',
   particleEffects: 'wizard_chess_particle_effects',
@@ -55,6 +74,8 @@ export interface GameSettings {
   aiLevelWhite: DifficultyId;
   aiLevelBlack: DifficultyId;
   pieceSkin: PieceSkin;
+  /** Classic by default; independent of the piece skin. */
+  boardSkin: BoardSkin;
   /** Off by default: pieces move directly with no travel, lean, turn or bump animation. */
   disablePieceAnimations: boolean;
   /** Off by default: captures skip the duel choreography and camera. */
@@ -108,6 +129,7 @@ export function loadGameSettings(storage: KeyValueStorage | null = getDefaultSto
     aiLevelWhite: isDifficultyId(white) ? white : legacy,
     aiLevelBlack: isDifficultyId(black) ? black : legacy,
     pieceSkin: normalizePieceSkin(safeGet(storage, SETTINGS_KEYS.pieceSkin)),
+    boardSkin: normalizeBoardSkin(safeGet(storage, SETTINGS_KEYS.boardSkin)),
     // OFF unless explicitly stored as 'true'
     disablePieceAnimations: safeGet(storage, SETTINGS_KEYS.disablePieceAnimations) === 'true',
     disableCinematicCaptures: safeGet(storage, SETTINGS_KEYS.disableCinematicCaptures) === 'true',
@@ -127,6 +149,7 @@ export interface GameSettingsStore {
   /** Sets the same level for both sides (legacy single-difficulty API). */
   setAiLevelBothSides(level: string): void;
   setPieceSkin(skin: string): void;
+  setBoardSkin(skin: string): void;
   setDisablePieceAnimations(value: boolean): void;
   setDisableCinematicCaptures(value: boolean): void;
   setParticleEffects(value: string): void;
@@ -171,6 +194,11 @@ export function createGameSettingsStore(
       const id = normalizePieceSkin(skin);
       safeSet(storage, SETTINGS_KEYS.pieceSkin, id);
       if (id !== state.pieceSkin) commit({ ...state, pieceSkin: id });
+    },
+    setBoardSkin(skin) {
+      const id = normalizeBoardSkin(skin);
+      safeSet(storage, SETTINGS_KEYS.boardSkin, id);
+      if (id !== state.boardSkin) commit({ ...state, boardSkin: id });
     },
     setDisablePieceAnimations(value) {
       safeSet(storage, SETTINGS_KEYS.disablePieceAnimations, value ? 'true' : 'false');

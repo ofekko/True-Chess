@@ -7,6 +7,9 @@ import {
   resolveAiLevel,
   SETTINGS_KEYS,
   normalizePieceSkin,
+  normalizeBoardSkin,
+  PIECE_SKIN_OPTIONS,
+  BOARD_SKIN_OPTIONS,
   resolveCapturePresentation,
   type KeyValueStorage,
 } from './gameSettings.ts';
@@ -95,7 +98,7 @@ test('cinematic override toggle persists and notifies subscribers', () => {
 test('unavailable or throwing storage falls back to defaults and still works in memory', () => {
   for (const storage of [null, throwingStorage]) {
     const store = createGameSettingsStore(storage);
-    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble', disablePieceAnimations: false, disableCinematicCaptures: false, particleEffects: 'full' });
+    assert.deepEqual(store.get(), { cinematicOverrideFreeCam: true, aiLevelWhite: 'club', aiLevelBlack: 'club', pieceSkin: 'marble', boardSkin: 'classic', disablePieceAnimations: false, disableCinematicCaptures: false, particleEffects: 'full' });
     store.setCinematicOverrideFreeCam(false);
     store.setAiLevel('w', 'master');
     assert.equal(store.get().cinematicOverrideFreeCam, false);
@@ -160,4 +163,42 @@ test('particle effects level defaults to Full, persists, and rejects unknown val
   mem.set(SETTINGS_KEYS.particleEffects, 'sparkly');
   assert.equal(createGameSettingsStore(storage).get().particleEffects, 'full');
   assert.equal(normalizeParticleEffects(undefined), 'full');
+});
+
+test('sculpted piece skins: valid finishes persist, unknown values fall back to marble', () => {
+  for (const id of ['cream-marble', 'copper-slate', 'walnut-oak', 'carrara-green']) {
+    assert.equal(normalizePieceSkin(id), id);
+    assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.pieceSkin]: id })).pieceSkin, id);
+  }
+  assert.equal(normalizePieceSkin('Cream-Marble'), 'marble');
+  assert.equal(normalizePieceSkin(42), 'marble');
+  assert.deepEqual(PIECE_SKIN_OPTIONS.slice(0, 2).map((o) => o.id), ['marble', 'animated']);
+  assert.equal(PIECE_SKIN_OPTIONS.length, 6);
+});
+
+test('board skin: existing users (no stored key) keep classic; persists and validates', () => {
+  // Migration: storage written by earlier versions has no board key at all
+  const legacy = memoryStorage({ [SETTINGS_KEYS.pieceSkin]: 'animated' });
+  assert.equal(loadGameSettings(legacy).boardSkin, 'classic');
+  assert.equal(loadGameSettings(legacy).pieceSkin, 'animated');
+  assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.boardSkin]: 'bogus' })).boardSkin, 'classic');
+  assert.equal(loadGameSettings(memoryStorage({ [SETTINGS_KEYS.boardSkin]: 'walnut-oak' })).boardSkin, 'walnut-oak');
+  assert.equal(loadGameSettings(throwingStorage).boardSkin, 'classic');
+  assert.equal(normalizeBoardSkin(null), 'classic');
+  assert.equal(BOARD_SKIN_OPTIONS[0].id, 'classic');
+  assert.equal(BOARD_SKIN_OPTIONS.length, 5);
+
+  const storage = memoryStorage();
+  const store = createGameSettingsStore(storage);
+  let notified = 0;
+  store.subscribe(() => notified++);
+  store.setBoardSkin('carrara-green');
+  assert.equal(store.get().boardSkin, 'carrara-green');
+  assert.equal(storage.data[SETTINGS_KEYS.boardSkin], 'carrara-green');
+  assert.equal(store.get().pieceSkin, 'marble', 'board and piece skins are independent');
+  store.setBoardSkin('carrara-green');
+  store.setBoardSkin('nope');
+  assert.equal(store.get().boardSkin, 'classic');
+  assert.equal(notified, 2);
+  assert.doesNotThrow(() => createGameSettingsStore(throwingStorage).setBoardSkin('walnut-oak'));
 });
