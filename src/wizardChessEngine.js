@@ -61,6 +61,7 @@ import {
   createPieceContactShadowPool,
 } from './visuals/cathedralVisuals';
 import { createCinematicRenderPipeline } from './visuals/cinematicPost';
+import { RealisticLightingRig, isRealisticLightingActive } from './visuals/realisticLighting';
 
 /** @type {any} */
 const THREE = THREE_NS;
@@ -100,7 +101,11 @@ export function initWizardChess() {
       navigator.webdriver || new URLSearchParams(window.location.search).get('autotest') === '1'
     );
     let glRendererString = '';
+    // Test-only: automated runs (webdriver / ?autotest=1) may pass ?forcegpu=1 to exercise the hardware render
+    // path on a software rasteriser, for evidence captures. Ignored for real users.
+    const forceGpuPath = isAutomatedTest && new URLSearchParams(window.location.search).get('forcegpu') === '1';
     const isSoftwareGl = (() => {
+      if (forceGpuPath) return false;
       try {
         const gl = document.createElement('canvas').getContext('webgl2');
         if (!gl) return true;
@@ -156,9 +161,14 @@ export function initWizardChess() {
     const renderPipeline = createCinematicRenderPipeline(renderer, scene, camera, isSoftwareGl);
     // Set once the particle layer exists: its soft-particle depth pre-pass runs before every frame render
     let particlePreRender = null;
+    // Realistic Lighting rig (hardware GPUs only; created once the fill lights exist, below)
+    let realisticLighting = null;
+    // Pieces, fragments or debris moved on the latest simulated frame (motion blur / AO refresh)
+    let sceneMotionActive = false;
     const renderScene = () => {
+      if (realisticLighting) realisticLighting.update();
       if (particlePreRender) particlePreRender();
-      renderPipeline.renderFrame(elapsedTotal);
+      renderPipeline.renderFrame(elapsedTotal, sceneMotionActive);
     };
 
     const orbitControls = new OrbitControls(camera, renderer.domElement);
@@ -319,6 +329,29 @@ export function initWizardChess() {
     );
     southFillLight.position.set(4.2, 5.8, 7.5);
     scene.add(southFillLight);
+
+    if (!isSoftwareGl) {
+      realisticLighting = new RealisticLightingRig({
+        renderer,
+        scene,
+        hemiLight,
+        southFillLight,
+        // The bounce capture sees the cathedral, the board, the lights and the brazier glows; pieces and effects are hidden
+        keepInCapture: (o) => Boolean(o.isLight || o.isSprite || o === boardGroup || o.userData.realisticCaptureKeep),
+        onChange: () => {
+          renderer.shadowMap.needsUpdate = true;
+        }
+      });
+    }
+    function syncRenderFeatures() {
+      const s = gameSettings.get();
+      const lightingOn = isRealisticLightingActive(s.realisticLighting, isSoftwareGl);
+      if (realisticLighting) realisticLighting.setEnabled(lightingOn);
+      renderPipeline.setRealisticLighting(lightingOn);
+      renderPipeline.setMotionBlur(Boolean(s.motionBlur) && !isSoftwareGl, s.motionBlurIntensity);
+    }
+    gameSettings.subscribe(syncRenderFeatures);
+    syncRenderFeatures();
 
     // Twin Flickering Brazier Point Lights (centered at x = +/-3.65, z = 0.00; flanking column bounce is evaluated in shader)
     const brazierCoords = [
@@ -1426,6 +1459,7 @@ export function initWizardChess() {
             // Initialize default Look 1/6 (Original Ashlar & Abbey Flagstone) on Wall/Column Stone and Floor Stone
             setWallStoneLook(0);
             setFloorStoneLook(0);
+            cathedralRoot.userData.realisticCaptureKeep = true;
             scene.add(cathedralRoot);
 
             if (!isSoftwareGl) {
@@ -1438,6 +1472,8 @@ export function initWizardChess() {
                 cubeProbeBaked = true;
               }
             }
+            // The cathedral is lit and in place: Realistic Lighting may capture its bounce now
+            if (realisticLighting) realisticLighting.requestBounceCapture(true);
 
             bumpProgress('Cathedral Architecture Loaded...');
             resolve();
@@ -1957,6 +1993,8 @@ export function initWizardChess() {
       activeBoardSkin = sculpted ? next : 'classic';
       if (prev && prev !== boardFinish) sculptedFinishes.release(prev.id);
       renderer.shadowMap.needsUpdate = true;
+      // The board is part of the room's bounce light: recapture it (waits for the cathedral if still loading)
+      if (realisticLighting) realisticLighting.requestBounceCapture(false);
     }
 
     function setBoardSkin(skin) {
@@ -6663,6 +6701,13 @@ export function initWizardChess() {
         brazierPillars: CATHEDRAL_SOLID_PILLARS.filter((p) => !p.isColumn),
         visualPipeline: {
           postEnabled: renderPipeline.isPostEnabled,
+        renderFeatures: {
+          ...renderPipeline.getFeatureStats(),
+          rectAreaLights: realisticLighting ? realisticLighting.rectLightCount : 0,
+          bounceCaptured: realisticLighting ? realisticLighting.hasCapturedBounce : false,
+          environmentIntensity: scene.environmentIntensity,
+          hemiIntensity: hemiLight.intensity
+        },
           cubeProbeBaked,
           isSoftwareGl,
           glRendererString,
@@ -7111,7 +7156,8 @@ export function initWizardChess() {
       }
       contactShadowPool.sync(activeShadowPieces, BOARD_SURFACE_Y);
 
-      if (isAnimatingMove || activeMoveTweens.length > 0 || shatterDebris.length > 0 || marbleFracture.activeCount > 0 || checkmateState.active) {
+      sceneMotionActive = Boolean(isAnimatingMove || activeMoveTweens.length > 0 || shatterDebris.length > 0 || marbleFracture.activeCount > 0 || checkmateState.active);
+      if (sceneMotionActive) {
         renderer.shadowMap.needsUpdate = true;
       }
 
