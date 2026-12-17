@@ -1462,7 +1462,9 @@ export function initWizardChess() {
             cathedralRoot.userData.realisticCaptureKeep = true;
             scene.add(cathedralRoot);
 
-            if (!isSoftwareGl) {
+            // Test-only: ?forcegpu=1&nobake=1 skips this probe (SwiftShader turns it into NaNs, blacking out evidence stills)
+            const skipProbeBake = forceGpuPath && new URLSearchParams(window.location.search).get('nobake') === '1';
+            if (!isSoftwareGl && !skipProbeBake) {
               const bakedEnv = bakeCathedralReflectionProbe(renderer, scene);
               if (bakedEnv) {
                 if (scene.environment && scene.environment !== bakedEnv) {
