@@ -652,7 +652,7 @@ export function createCathedralAtmosphere(
   // 2. Pooled Drifting Cathedral Dust Motes (zero per-frame GC)
   const moteCount = isSoftwareGl ? 60 : 180;
   const motePositions = new Float32Array(moteCount * 3);
-  const moteBase = new Float32Array(moteCount * 4); // x0, y0, z0, phase
+  const motePhases = new Float32Array(moteCount);
   for (let i = 0; i < moteCount; i++) {
     const px = (Math.random() - 0.5) * 10.5;
     const py = 0.65 + Math.random() * 5.2;
@@ -660,28 +660,83 @@ export function createCathedralAtmosphere(
     motePositions[i * 3] = px;
     motePositions[i * 3 + 1] = py;
     motePositions[i * 3 + 2] = pz;
-    moteBase[i * 4] = px;
-    moteBase[i * 4 + 1] = py;
-    moteBase[i * 4 + 2] = pz;
-    moteBase[i * 4 + 3] = Math.random() * Math.PI * 2;
+    motePhases[i] = Math.random() * Math.PI * 2;
   }
   const moteGeo = new THREE.BufferGeometry();
   const motePosAttr = new THREE.BufferAttribute(motePositions, 3);
   moteGeo.setAttribute('position', motePosAttr);
+  moteGeo.setAttribute('aPhase', new THREE.BufferAttribute(motePhases, 1));
   disposables.push(moteGeo);
 
-  const moteMat = new THREE.PointsMaterial({
-    color: 0xe6dcc8,
-    size: 0.026,
+  // Soft round motes with GPU-only drift/twinkle (uTime); replaces the untextured hard-square PointsMaterial
+  const moteMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uTime: { value: 0 },
+      uScale: { value: 300 }, // drawing-buffer height / 2, as three's PointsMaterial
+      uPixelRatio: { value: 1 },
+      uColor: { value: new THREE.Color(0xe6dcc8) },
+      uWarmColor: { value: new THREE.Color(0xffb070) },
+      uOpacity: { value: 0.34 },
+      uSize: { value: 0.026 }
+    },
+    vertexShader: /* glsl */ `
+      attribute float aPhase;
+      uniform float uTime;
+      uniform float uScale;
+      uniform float uPixelRatio;
+      uniform float uSize;
+      varying float vFade;
+      varying float vWarm;
+      void main() {
+        float ph = aPhase;
+        // Same slow drift as before (amp 0.22 / 0.14 / 0.22), now evaluated on the GPU
+        vec3 p = position;
+        p.x += sin(uTime * 0.28 + ph) * 0.22;
+        p.y += sin(uTime * 0.22 + ph * 1.3) * 0.14;
+        p.z += cos(uTime * 0.24 + ph * 0.9) * 0.22;
+        vec4 mv = modelViewMatrix * vec4(p, 1.0);
+        gl_Position = projectionMatrix * mv;
+        float depth = max(-mv.z, 0.05);
+        // Never let motes blow up into big discs near the lens
+        gl_PointSize = clamp(uSize * uScale / depth, 1.0 * uPixelRatio, 5.0 * uPixelRatio);
+        // Fade out smoothly as a mote approaches the camera
+        float nearFade = smoothstep(0.4, 1.4, depth);
+        float twinkle = 0.78 + 0.22 * sin(uTime * (0.7 + fract(ph * 0.37) * 0.6) + ph * 2.3);
+        vFade = nearFade * twinkle;
+        float dB = min(length(p - vec3(-3.65, 1.1, 0.0)), length(p - vec3(3.65, 1.1, 0.0)));
+        vWarm = 1.0 - smoothstep(0.6, 3.0, dB);
+      }
+    `,
+    fragmentShader: /* glsl */ `
+      uniform vec3 uColor;
+      uniform vec3 uWarmColor;
+      uniform float uOpacity;
+      varying float vFade;
+      varying float vWarm;
+      void main() {
+        float r = length(gl_PointCoord - 0.5) * 2.0;
+        if (r >= 1.0) discard;
+        // Soft radial falloff (bright core, long soft tail), no square edges
+        float a = pow(1.0 - r, 1.8) * (1.0 - smoothstep(0.55, 1.0, r));
+        vec3 col = mix(uColor, uWarmColor, vWarm * 0.7);
+        gl_FragColor = vec4(col, a * vFade * uOpacity);
+        #include <tonemapping_fragment>
+        #include <colorspace_fragment>
+      }
+    `,
     transparent: true,
-    opacity: 0.34,
     depthWrite: false,
-    blending: THREE.AdditiveBlending,
-    sizeAttenuation: true
+    blending: THREE.AdditiveBlending
   });
   disposables.push(moteMat);
 
   const motes = new THREE.Points(moteGeo, moteMat);
+  const moteDrawSize = new THREE.Vector2();
+  motes.onBeforeRender = (renderer) => {
+    renderer.getDrawingBufferSize(moteDrawSize);
+    moteMat.uniforms.uScale.value = moteDrawSize.y * 0.5;
+    moteMat.uniforms.uPixelRatio.value = renderer.getPixelRatio();
+  };
   motes.frustumCulled = false;
   motes.renderOrder = 7;
   group.add(motes);
@@ -706,8 +761,26 @@ export function createCathedralAtmosphere(
   emberGeo.setAttribute('position', emberPosAttr);
   disposables.push(emberGeo);
 
+  // Soft radial sprite so embers render as round glows instead of hard squares
+  const emberSprite = (() => {
+    const c = document.createElement('canvas');
+    c.width = c.height = 32;
+    const ctx = c.getContext('2d')!;
+    const g = ctx.createRadialGradient(16, 16, 0, 16, 16, 16);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.35, 'rgba(255,255,255,0.55)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 32, 32);
+    const t = new THREE.CanvasTexture(c);
+    t.colorSpace = THREE.NoColorSpace;
+    return t;
+  })();
+  disposables.push(emberSprite);
+
   const emberMat = new THREE.PointsMaterial({
     color: 0xffaa44,
+    map: emberSprite,
     size: 0.032,
     transparent: true,
     opacity: 0.78,
@@ -727,15 +800,7 @@ export function createCathedralAtmosphere(
   return {
     group,
     update(dt, elapsedTotal) {
-      const mArr = motePosAttr.array as Float32Array;
-      for (let i = 0; i < moteCount; i++) {
-        const bIdx = i * 4;
-        const ph = moteBase[bIdx + 3];
-        mArr[i * 3] = moteBase[bIdx] + Math.sin(elapsedTotal * 0.28 + ph) * 0.22;
-        mArr[i * 3 + 1] = moteBase[bIdx + 1] + Math.sin(elapsedTotal * 0.22 + ph * 1.3) * 0.14;
-        mArr[i * 3 + 2] = moteBase[bIdx + 2] + Math.cos(elapsedTotal * 0.24 + ph * 0.9) * 0.22;
-      }
-      motePosAttr.needsUpdate = true;
+      moteMat.uniforms.uTime.value = elapsedTotal;
 
       const eArr = emberPosAttr.array as Float32Array;
       for (let i = 0; i < emberCount; i++) {
