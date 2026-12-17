@@ -3,6 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  BREAK_SFX_FILES,
+  BREAK_SFX_PITCH_SPREAD,
+  BREAK_SFX_VOLUME,
+  CLANG_SFX_PITCH_SPREAD,
+  CLANG_SFX_VOLUME,
   createMoveSfxSelector,
   DRAG_SFX_VOLUME,
   getMoveStartSfxPlan,
@@ -56,16 +61,22 @@ test('MoveSfxPlayer tracks playback telemetry cleanly in non-browser environment
   assert.equal(status.lastPlayedFile, MOVE_SFX_FILES[idx2!]);
 });
 
-test('All 7 event SFX (castle, check, checkmate, promote, drag, notify, bump) exist and are registered for preload', () => {
+test('All 8 single-event SFX and 4 break variation SFX exist and are registered for preload', () => {
   const names = Object.keys(EVENT_SFX_FILES).sort();
-  assert.deepEqual(names, ['bump', 'castle', 'check', 'checkmate', 'drag', 'notify', 'promote']);
+  assert.deepEqual(names, ['bump', 'castle', 'check', 'checkmate', 'clang', 'drag', 'notify', 'promote']);
   for (const rel of Object.values(EVENT_SFX_FILES)) {
     const abs = path.join(process.cwd(), 'public', rel);
     assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 500, `Missing event SFX asset: ${abs}`);
   }
+  assert.equal(BREAK_SFX_FILES.length, 4);
+  for (const rel of BREAK_SFX_FILES) {
+    const abs = path.join(process.cwd(), 'public', rel);
+    assert.ok(fs.existsSync(abs) && fs.statSync(abs).size > 500, `Missing break SFX asset: ${abs}`);
+  }
   const status = new MoveSfxPlayer().getStatus();
   assert.equal(status.totalClips, 9, 'move clip count is unchanged');
-  assert.equal(status.eventClips.total, 7);
+  assert.equal(status.eventClips.total, 12);
+  assert.equal(status.breakClips.total, 4);
 });
 
 test('Event sounds get a random playbackRate within ±5% and use the injected rng', () => {
@@ -126,3 +137,43 @@ test('Bump sound: quiet, +-7% pitch, volume jitter, respects mute', () => {
   }
   assert.equal(player.getStatus().lastEvent, 'bump');
 });
+
+test('Break and clang sounds: break is softer (0.42) across 4 random clips, clang is muted, both vary pitch per play and honor mute', () => {
+  assert.equal(BREAK_SFX_VOLUME, 0.42);
+  assert.equal(CLANG_SFX_VOLUME, 0, 'clang sound should be muted');
+
+  const player = new MoveSfxPlayer();
+  const breakRates = new Set<number>();
+  const clangRates = new Set<number>();
+  const seenBreakFiles = new Set<string>();
+  let prevBreakIndex: number | null = null;
+  for (let i = 0; i < 100; i++) {
+    const br = player.playBreak()!;
+    assert.ok(
+      br >= 1 - BREAK_SFX_PITCH_SPREAD - 1e-9 && br <= 1 + BREAK_SFX_PITCH_SPREAD + 1e-9,
+      `break pitch out of range: ${br}`
+    );
+    breakRates.add(br);
+    const { lastBreakIndex, lastBreakFile } = player.getStatus().breakClips;
+    assert.notEqual(lastBreakIndex, null);
+    assert.notEqual(lastBreakIndex, prevBreakIndex, 'should avoid repeating the exact same break clip back-to-back');
+    prevBreakIndex = lastBreakIndex;
+    if (lastBreakFile) seenBreakFiles.add(lastBreakFile);
+
+    const cl = player.playClang()!;
+    assert.ok(
+      cl >= 1 - CLANG_SFX_PITCH_SPREAD - 1e-9 && cl <= 1 + CLANG_SFX_PITCH_SPREAD + 1e-9,
+      `clang pitch out of range: ${cl}`
+    );
+    clangRates.add(cl);
+  }
+  assert.equal(seenBreakFiles.size, 4, 'all 4 break variations should be selected');
+  assert.ok(breakRates.size > 50, 'break pitches should vary across plays');
+  assert.ok(clangRates.size > 50, 'clang pitches should vary across plays');
+
+  player.setMuted(true);
+  assert.notEqual(player.playBreak(), null);
+  assert.notEqual(player.playClang(), null);
+  assert.equal(player.getStatus().lastEvent, 'clang');
+});
+
