@@ -698,10 +698,10 @@ export function createCathedralAtmosphere(
         gl_Position = projectionMatrix * mv;
         float depth = max(-mv.z, 0.05);
         // Never let motes blow up into big discs near the lens
-        gl_PointSize = clamp(uSize * uPixelRatio * uScale / depth, 1.0, 5.0 * uPixelRatio);
+        gl_PointSize = clamp(uSize * uScale / depth, 1.0 * uPixelRatio, 5.0 * uPixelRatio);
         // Fade out smoothly as a mote approaches the camera
         float nearFade = smoothstep(0.4, 1.4, depth);
-        const float twinkle = 0.78 + 0.22 * sin(uTime * (0.7 + fract(ph * 0.37) * 0.6) + ph * 2.3);
+        float twinkle = 0.78 + 0.22 * sin(uTime * (0.7 + fract(ph * 0.37) * 0.6) + ph * 2.3);
         vFade = nearFade * twinkle;
         float dB = min(length(p - vec3(-3.65, 1.1, 0.0)), length(p - vec3(3.65, 1.1, 0.0)));
         vWarm = 1.0 - smoothstep(0.6, 3.0, dB);
