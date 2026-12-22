@@ -242,13 +242,13 @@ export default function SettingsMenu() {
               type="checkbox"
               role="switch"
               id="settings-realistic-lighting"
-              checked={settings.realisticLighting}
-              onChange={(e) => gameSettings.setRealisticLighting(e.target.checked)}
+              checked={!settings.realisticLighting}
+              onChange={(e) => gameSettings.setRealisticLighting(!e.target.checked)}
             />
             <span className="settings-toggle-text">
-              <span className="settings-label">Realistic lighting</span>
+              <span className="settings-label">Optimize Lighting</span>
               <span className="settings-hint">
-                Soft window light with long reflections, light bounced off the board and cathedral, and gentle shading where pieces meet the board. Hardware graphics only.
+                Turns off heavy area lights, bounce capture, and extra shading for smoother performance on lower-end hardware.
               </span>
             </span>
           </label>

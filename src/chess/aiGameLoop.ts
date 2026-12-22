@@ -1,4 +1,5 @@
 export type ChessColor = 'w' | 'b';
+export type GameMode = 'single' | 'local' | 'multi';
 
 export interface AiScheduleContext {
   gameOver: boolean;
@@ -6,7 +7,7 @@ export interface AiScheduleContext {
   aiThinking: boolean;
   preMoveHighlightActive: boolean;
   scriptedGameActive: boolean;
-  gameMode: 'single' | 'multi';
+  gameMode: GameMode;
   aiAutoPlay: boolean;
   aiSelfPlay: boolean;
   currentTurn: ChessColor;
@@ -16,7 +17,7 @@ export interface AiScheduleContext {
 export interface BoardInteractionContext {
   isAnimatingMove: boolean;
   gameOver: boolean;
-  gameMode: 'single' | 'multi';
+  gameMode: GameMode;
   aiSelfPlay: boolean;
   currentTurn: ChessColor;
   playerColor: ChessColor | 'spectator';
@@ -26,7 +27,7 @@ export interface BoardInteractionContext {
 
 /**
  * Determines whether the Stockfish AI should automatically play the current turn.
- * Supports both Player-vs-AI (plays the side opposite playerColor) and AI-vs-AI self-play.
+ * AI is strictly disabled in both Local Pass & Play ('local') and Online Multiplayer ('multi').
  */
 export function shouldAutoScheduleAiMove(ctx: AiScheduleContext): boolean {
   if (
@@ -59,6 +60,8 @@ export function getAiMoveScheduleDelayMs(aiSelfPlay: boolean): number {
 
 /**
  * Determines whether manual pointer clicks on board squares/pieces are allowed.
+ * - In 'local' (Pass & Play), both White and Black turns are controlled locally.
+ * - In 'multi' (Online Private Rooms), only the player holding the active turn may move.
  */
 export function canHumanInteractWithBoard(ctx: BoardInteractionContext): boolean {
   if (ctx.isAnimatingMove || ctx.gameOver) {
@@ -66,6 +69,9 @@ export function canHumanInteractWithBoard(ctx: BoardInteractionContext): boolean
   }
   if (ctx.aiSelfPlay) {
     return false;
+  }
+  if (ctx.gameMode === 'local') {
+    return true;
   }
   if (ctx.gameMode === 'multi' && ctx.currentTurn !== ctx.playerColor) {
     return false;

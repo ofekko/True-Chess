@@ -1,0 +1,995 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { User } from 'firebase/auth';
+import type { Unsubscribe } from 'firebase/firestore';
+import {
+  BOARD_SKIN_OPTIONS,
+  PIECE_SKIN_OPTIONS,
+  gameSettings,
+  type BoardSkin,
+  type PieceSkin,
+  type SideColor,
+} from './settings/gameSettings';
+import {
+  TIME_CONTROL_PRESETS,
+  clampIncrementSeconds,
+  clampTimeSeconds,
+  normalizeRoomCode,
+  type LocalMatchConfig,
+  type MatchHostSettings,
+  type TimeControlPresetId,
+} from './chess/multiplayerState';
+import {
+  signInWithGoogleAccount,
+  signOutAccount,
+  subscribeAuthState,
+} from './firebase/firebaseClient';
+import {
+  createOnlineRoom,
+  flagOnlineRoomTimeout,
+  joinOnlineRoom,
+  requestOnlineRematch,
+  resignOnlineRoom,
+  submitOnlineMove,
+  subscribeToOnlineRoom,
+  subscribeToRoundMoves,
+  updateOnlineHostSettings,
+  updateOnlineSideSkin,
+  type OnlineEndReason,
+  type OnlineMoveDoc,
+  type OnlineRoomDoc,
+} from './firebase/onlineRooms';
+
+interface MultiplayerSnapshot {
+  gameMode: 'single' | 'local' | 'multi';
+  roomCode: string | null;
+  playerColor: SideColor;
+  currentTurn: SideColor;
+  gameOver: boolean;
+  gameEndReason: string;
+  localAutoFlipCamera: boolean;
+  whiteSkin: PieceSkin;
+  blackSkin: PieceSkin;
+}
+
+interface OnlineBridge {
+  onLocalMove: (payload: {
+    round: number;
+    expectedSeq: number;
+    color: SideColor;
+    from: { r: number; c: number };
+    to: { r: number; c: number };
+    promotion: 'queen' | 'rook' | 'bishop' | 'knight' | null;
+    whiteClockMs: number;
+    blackClockMs: number;
+    clockRunning: boolean;
+    endReason: OnlineEndReason;
+  }) => Promise<void>;
+  onResign: (color: SideColor) => Promise<void>;
+  onTimeout: (flaggedColor: SideColor) => Promise<void>;
+  onRematch: () => Promise<void>;
+  onLeave: () => void;
+}
+
+interface WizardChessApi {
+  startLocalPassAndPlay?: (cfg: LocalMatchConfig) => MultiplayerSnapshot;
+  enterOnlineRoom?: (room: OnlineRoomDoc, color: SideColor, bridge: OnlineBridge) => MultiplayerSnapshot;
+  applyOnlineRoomDoc?: (room: OnlineRoomDoc) => void;
+  applyOnlineMoves?: (moves: OnlineMoveDoc[]) => void;
+  exitToSinglePlayer?: () => MultiplayerSnapshot;
+  rematchCurrentGame?: () => boolean;
+  setSidePieceSkin?: (side: SideColor, skin: string) => void;
+  getMultiplayerSnapshot?: () => MultiplayerSnapshot;
+}
+
+function getApi(): WizardChessApi | undefined {
+  return (window as unknown as { wizardChess?: WizardChessApi }).wizardChess;
+}
+
+type ModalTab = 'local' | 'online';
+
+export default function MultiplayerModal({
+  open,
+  onClose,
+  initialInviteCode = '',
+}: {
+  open: boolean;
+  onClose: () => void;
+  initialInviteCode?: string;
+}) {
+  const [tab, setTab] = useState<ModalTab>(initialInviteCode ? 'online' : 'local');
+  const [snapshot, setSnapshot] = useState<MultiplayerSnapshot | null>(null);
+
+  // Firebase Auth state
+  const [user, setUser] = useState<User | null>(null);
+  const [authBusy, setAuthBusy] = useState(false);
+
+  // Active online room state
+  const [onlineRoom, setOnlineRoom] = useState<OnlineRoomDoc | null>(null);
+  const [onlineMyColor, setOnlineMyColor] = useState<SideColor>('w');
+  const [onlineBusy, setOnlineBusy] = useState(false);
+  const [onlineError, setOnlineError] = useState('');
+  const [onlineNotice, setOnlineNotice] = useState('');
+  const [joinCodeInput, setJoinCodeInput] = useState(initialInviteCode);
+  const [hostSide, setHostSide] = useState<SideColor>('w');
+  const [joinerSkin, setJoinerSkin] = useState<PieceSkin>(gameSettings.get().pieceSkin);
+
+  // Shared host & per-side settings (Pass & Play + Create Online Room)
+  const initialSettings = gameSettings.get();
+  const [whiteSkin, setWhiteSkin] = useState<PieceSkin>(initialSettings.pieceSkin);
+  const [blackSkin, setBlackSkin] = useState<PieceSkin>(initialSettings.pieceSkin);
+  const [boardSkin, setBoardSkin] = useState<BoardSkin>(initialSettings.boardSkin);
+  const [autoFlipCamera, setAutoFlipCamera] = useState(true);
+  const [disableAnimations, setDisableAnimations] = useState(false);
+  const [disableCinematics, setDisableCinematics] = useState(false);
+  const [cinematicOverride, setCinematicOverride] = useState(initialSettings.cinematicOverrideFreeCam);
+
+  const [presetId, setPresetId] = useState<TimeControlPresetId>('rapid_10_0');
+  const [timeEnabled, setTimeEnabled] = useState(true);
+  const [whiteMinutes, setWhiteMinutes] = useState('10');
+  const [blackMinutes, setBlackMinutes] = useState('10');
+  const [incrementSec, setIncrementSec] = useState('0');
+
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const roomUnsubRef = useRef<Unsubscribe | null>(null);
+  const movesUnsubRef = useRef<Unsubscribe | null>(null);
+  const activeRoundRef = useRef<number>(-1);
+  const activeRoomCodeRef = useRef<string | null>(null);
+  const userRef = useRef<User | null>(null);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    if (initialInviteCode) {
+      setTab('online');
+      setJoinCodeInput(initialInviteCode);
+    }
+  }, [initialInviteCode]);
+
+  const cleanupOnlineListeners = useCallback(() => {
+    roomUnsubRef.current?.();
+    roomUnsubRef.current = null;
+    movesUnsubRef.current?.();
+    movesUnsubRef.current = null;
+    activeRoundRef.current = -1;
+    activeRoomCodeRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    const unsub = subscribeAuthState((u) => setUser(u));
+    return () => {
+      unsub();
+      cleanupOnlineListeners();
+    };
+  }, [cleanupOnlineListeners]);
+
+  useEffect(() => {
+    const syncSnapshot = () => {
+      const snap = getApi()?.getMultiplayerSnapshot?.();
+      if (snap) setSnapshot(snap);
+    };
+    syncSnapshot();
+    const onModeChange = (e: Event) => {
+      const detail = (e as CustomEvent<MultiplayerSnapshot>).detail;
+      if (detail) setSnapshot(detail);
+      else syncSnapshot();
+    };
+    window.addEventListener('wizard-chess-mode-change', onModeChange);
+    return () => window.removeEventListener('wizard-chess-mode-change', onModeChange);
+  }, []);
+
+  useEffect(() => {
+    if (!open) return;
+    const snap = getApi()?.getMultiplayerSnapshot?.();
+    if (snap) {
+      setSnapshot(snap);
+      if (snap.gameMode === 'local') {
+        setWhiteSkin(snap.whiteSkin);
+        setBlackSkin(snap.blackSkin);
+        setAutoFlipCamera(snap.localAutoFlipCamera);
+      }
+    }
+    const prevFocus = document.activeElement as HTMLElement | null;
+    requestAnimationFrame(() => closeBtnRef.current?.focus());
+
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.removeEventListener('keydown', onKeyDown);
+      prevFocus?.focus?.();
+    };
+  }, [open, onClose]);
+
+  const buildHostSettings = (): MatchHostSettings => ({
+    boardSkin,
+    disablePieceAnimations: disableAnimations,
+    disableCinematicCaptures: disableCinematics,
+    cinematicOverrideFreeCam: cinematicOverride,
+    timeControl: {
+      enabled: timeEnabled,
+      whiteSeconds: clampTimeSeconds(Number(whiteMinutes) * 60, 300),
+      blackSeconds: clampTimeSeconds(Number(blackMinutes) * 60, 300),
+      incrementSeconds: clampIncrementSeconds(Number(incrementSec), 0),
+    },
+  });
+
+  const attachOnlineRoom = useCallback((room: OnlineRoomDoc, color: SideColor) => {
+    cleanupOnlineListeners();
+    activeRoomCodeRef.current = room.code;
+    setOnlineRoom(room);
+    setOnlineMyColor(color);
+    setBoardSkin(room.hostSettings.boardSkin);
+    setDisableAnimations(room.hostSettings.disablePieceAnimations);
+    setDisableCinematics(room.hostSettings.disableCinematicCaptures);
+    setCinematicOverride(room.hostSettings.cinematicOverrideFreeCam);
+    setTimeEnabled(room.hostSettings.timeControl.enabled);
+    setWhiteMinutes(String(Math.round((room.hostSettings.timeControl.whiteSeconds / 60) * 10) / 10));
+    setBlackMinutes(String(Math.round((room.hostSettings.timeControl.blackSeconds / 60) * 10) / 10));
+    setIncrementSec(String(room.hostSettings.timeControl.incrementSeconds));
+    setWhiteSkin(room.whiteSkin);
+    setBlackSkin(room.blackSkin);
+
+    const bridge: OnlineBridge = {
+      onLocalMove: async (payload) => {
+        const currentUser = userRef.current;
+        const code = activeRoomCodeRef.current;
+        if (!currentUser || !code) throw new Error('Not signed in');
+        await submitOnlineMove({
+          code,
+          user: currentUser,
+          round: payload.round,
+          expectedSeq: payload.expectedSeq,
+          color: payload.color,
+          from: payload.from,
+          to: payload.to,
+          promotion: payload.promotion,
+          whiteClockMs: payload.whiteClockMs,
+          blackClockMs: payload.blackClockMs,
+          clockRunning: payload.clockRunning,
+          endReason: payload.endReason,
+        });
+      },
+      onResign: async (resigningColor) => {
+        const code = activeRoomCodeRef.current;
+        if (!code) return;
+        await resignOnlineRoom({ code, color: resigningColor }).catch(() => {});
+      },
+      onTimeout: async (flaggedColor) => {
+        const code = activeRoomCodeRef.current;
+        if (!code) return;
+        await flagOnlineRoomTimeout({ code, flaggedColor }).catch(() => {});
+      },
+      onRematch: async () => {
+        const code = activeRoomCodeRef.current;
+        if (!code) return;
+        await requestOnlineRematch(code).catch((err: unknown) => {
+          setOnlineError(err instanceof Error ? err.message : 'Could not start rematch.');
+        });
+      },
+      onLeave: () => {
+        cleanupOnlineListeners();
+        setOnlineRoom(null);
+      },
+    };
+
+    getApi()?.enterOnlineRoom?.(room, color, bridge);
+
+    const subscribeMovesForRound = (round: number) => {
+      if (activeRoundRef.current === round) return;
+      activeRoundRef.current = round;
+      movesUnsubRef.current?.();
+      movesUnsubRef.current = subscribeToRoundMoves(
+        room.code,
+        round,
+        (moves) => {
+          getApi()?.applyOnlineMoves?.(moves);
+        },
+        (err) => setOnlineError(err.message)
+      );
+    };
+
+    subscribeMovesForRound(room.resetCount || 0);
+
+    roomUnsubRef.current = subscribeToOnlineRoom(
+      room.code,
+      (latest) => {
+        if (!latest) return;
+        setOnlineRoom(latest);
+        subscribeMovesForRound(latest.resetCount || 0);
+        getApi()?.applyOnlineRoomDoc?.(latest);
+      },
+      (err) => setOnlineError(err.message)
+    );
+  }, [cleanupOnlineListeners]);
+
+  if (!open) return null;
+
+  const handlePresetChange = (nextId: TimeControlPresetId) => {
+    setPresetId(nextId);
+    if (nextId === 'custom') {
+      setTimeEnabled(true);
+      return;
+    }
+    const preset = TIME_CONTROL_PRESETS.find((p) => p.id === nextId);
+    if (!preset) return;
+    setTimeEnabled(preset.config.enabled);
+    setWhiteMinutes(String(Math.round((preset.config.whiteSeconds / 60) * 10) / 10));
+    setBlackMinutes(String(Math.round((preset.config.blackSeconds / 60) * 10) / 10));
+    setIncrementSec(String(preset.config.incrementSeconds));
+  };
+
+  const handleStartLocal = () => {
+    cleanupOnlineListeners();
+    setOnlineRoom(null);
+    const config: LocalMatchConfig = {
+      whiteSkin,
+      blackSkin,
+      autoFlipCamera,
+      hostSettings: buildHostSettings(),
+    };
+    getApi()?.startLocalPassAndPlay?.(config);
+    onClose();
+  };
+
+  const handleRematch = () => {
+    getApi()?.rematchCurrentGame?.();
+    onClose();
+  };
+
+  const handleLeave = () => {
+    cleanupOnlineListeners();
+    setOnlineRoom(null);
+    setOnlineNotice('');
+    setOnlineError('');
+    getApi()?.exitToSinglePlayer?.();
+    onClose();
+  };
+
+  const handleLiveLocalSkinChange = (side: SideColor, nextSkin: PieceSkin) => {
+    if (side === 'w') setWhiteSkin(nextSkin);
+    else setBlackSkin(nextSkin);
+    if (snapshot?.gameMode === 'local') {
+      getApi()?.setSidePieceSkin?.(side, nextSkin);
+    }
+  };
+
+  const handleSignIn = async () => {
+    setAuthBusy(true);
+    setOnlineError('');
+    try {
+      await signInWithGoogleAccount();
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Google sign-in failed.');
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    setAuthBusy(true);
+    try {
+      if (snapshot?.gameMode === 'multi') {
+        handleLeave();
+      }
+      await signOutAccount();
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleCreateOnline = async () => {
+    if (!user) {
+      setOnlineError('Please sign in with Google first.');
+      return;
+    }
+    setOnlineBusy(true);
+    setOnlineError('');
+    setOnlineNotice('');
+    try {
+      const hostSkin = hostSide === 'w' ? whiteSkin : blackSkin;
+      const result = await createOnlineRoom({
+        user,
+        hostSide,
+        hostSkin,
+        hostSettings: buildHostSettings(),
+      });
+      attachOnlineRoom(result.room, result.color);
+      setOnlineNotice(`Room ${result.code} created! Share the code or invite link with your friend.`);
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Could not create private room.');
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const handleJoinOnline = async () => {
+    if (!user) {
+      setOnlineError('Please sign in with Google first.');
+      return;
+    }
+    const clean = normalizeRoomCode(joinCodeInput);
+    if (!clean) {
+      setOnlineError('Enter a valid 6-character room code (no 0, O, 1, or I).');
+      return;
+    }
+    setOnlineBusy(true);
+    setOnlineError('');
+    setOnlineNotice('');
+    try {
+      const result = await joinOnlineRoom({
+        user,
+        rawCode: clean,
+        preferredSkin: joinerSkin,
+      });
+      attachOnlineRoom(result.room, result.color);
+      if (result.reconnected) {
+        setOnlineNotice(`Reconnected to room ${result.code} as ${result.color === 'w' ? 'White' : 'Black'}.`);
+      } else {
+        onClose();
+      }
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Could not join room.');
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const handleMyOnlineSkinChange = async (nextSkin: PieceSkin) => {
+    if (!onlineRoom) return;
+    setOnlineError('');
+    if (onlineMyColor === 'w') setWhiteSkin(nextSkin);
+    else setBlackSkin(nextSkin);
+    getApi()?.setSidePieceSkin?.(onlineMyColor, nextSkin);
+    try {
+      await updateOnlineSideSkin({ code: onlineRoom.code, side: onlineMyColor, skin: nextSkin });
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Could not update your piece skin.');
+    }
+  };
+
+  const handleUpdateOnlineHostSettings = async () => {
+    if (!onlineRoom) return;
+    setOnlineBusy(true);
+    setOnlineError('');
+    setOnlineNotice('');
+    try {
+      await updateOnlineHostSettings({
+        code: onlineRoom.code,
+        hostSettings: buildHostSettings(),
+      });
+      setOnlineNotice('Match settings updated.');
+    } catch (err) {
+      setOnlineError(err instanceof Error ? err.message : 'Could not update settings.');
+    } finally {
+      setOnlineBusy(false);
+    }
+  };
+
+  const copyText = async (text: string, message: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setOnlineNotice(message);
+    } catch {
+      setOnlineNotice(text);
+    }
+  };
+
+  const cinematicsActive = !disableAnimations && !disableCinematics;
+  const inLocalMatch = snapshot?.gameMode === 'local';
+  const inOnlineMatch = Boolean(onlineRoom && snapshot?.gameMode === 'multi');
+  const isHost = Boolean(onlineRoom && user && onlineRoom.hostUid === user.uid);
+  const canEditOnlineHostSettings = Boolean(isHost && onlineRoom && onlineRoom.moveSeq === 0 && onlineRoom.endReason === '');
+  const inviteUrl = onlineRoom
+    ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(onlineRoom.code)}`
+    : '';
+
+  const renderHostControls = () => (
+    <>
+      <div className="settings-section-label">Host Board &amp; Controls</div>
+      <div className="mp-field">
+        <label className="settings-label" htmlFor="mp-board-skin">Board Skin</label>
+        <select
+          id="mp-board-skin"
+          className="hud-select settings-select mp-full"
+          value={boardSkin}
+          onChange={(e) => setBoardSkin(e.target.value as BoardSkin)}
+        >
+          {BOARD_SKIN_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.label}</option>
+          ))}
+        </select>
+      </div>
+      <div className="settings-hint">
+        Graphics options (particles, Optimize Lighting, motion blur) are chosen locally by each player in Settings.
+      </div>
+
+      <div className="mp-toggles">
+        {tab === 'local' && (
+          <label className="settings-toggle" htmlFor="mp-auto-flip">
+            <input
+              type="checkbox"
+              role="switch"
+              id="mp-auto-flip"
+              checked={autoFlipCamera}
+              onChange={(e) => setAutoFlipCamera(e.target.checked)}
+            />
+            <span className="settings-toggle-text">
+              <span className="settings-label">Auto-flip camera each turn</span>
+              <span className="settings-hint">Rotates the view to face the active player after every move.</span>
+            </span>
+          </label>
+        )}
+
+        <label className="settings-toggle" htmlFor="mp-disable-anims">
+          <input
+            type="checkbox"
+            role="switch"
+            id="mp-disable-anims"
+            checked={disableAnimations}
+            onChange={(e) => setDisableAnimations(e.target.checked)}
+          />
+          <span className="settings-toggle-text">
+            <span className="settings-label">Disable piece animations</span>
+            <span className="settings-hint">Instant moves with no travel, lean, or bump reactions.</span>
+          </span>
+        </label>
+
+        <label className="settings-toggle" htmlFor="mp-disable-cinematics">
+          <input
+            type="checkbox"
+            role="switch"
+            id="mp-disable-cinematics"
+            checked={disableCinematics}
+            onChange={(e) => setDisableCinematics(e.target.checked)}
+          />
+          <span className="settings-toggle-text">
+            <span className="settings-label">Disable cinematic captures</span>
+            <span className="settings-hint">Skips capture duel camera; captured piece shatters cleanly.</span>
+          </span>
+        </label>
+
+        <label
+          className={`settings-toggle ${cinematicsActive ? '' : 'is-disabled'}`}
+          htmlFor="mp-cinematic-override"
+        >
+          <input
+            type="checkbox"
+            role="switch"
+            id="mp-cinematic-override"
+            checked={cinematicOverride}
+            disabled={!cinematicsActive}
+            onChange={(e) => setCinematicOverride(e.target.checked)}
+          />
+          <span className="settings-toggle-text">
+            <span className="settings-label">Cinematic captures override free cam</span>
+            <span className="settings-hint">Temporarily frames capture duels, then returns the camera.</span>
+          </span>
+        </label>
+      </div>
+
+      <div className="settings-section-label">Time Control (Per Player)</div>
+      <div className="mp-field">
+        <label className="settings-label" htmlFor="mp-time-preset">Preset</label>
+        <select
+          id="mp-time-preset"
+          className="hud-select settings-select mp-full"
+          value={presetId}
+          onChange={(e) => handlePresetChange(e.target.value as TimeControlPresetId)}
+        >
+          {TIME_CONTROL_PRESETS.map((p) => (
+            <option key={p.id} value={p.id}>{p.label}</option>
+          ))}
+          <option value="custom">Custom (Per Player)</option>
+        </select>
+      </div>
+
+      {timeEnabled && (
+        <div className="mp-grid-3">
+          <div className="mp-field">
+            <label className="settings-label" htmlFor="mp-white-min">White (min)</label>
+            <input
+              id="mp-white-min"
+              type="number"
+              min={0.25}
+              max={180}
+              step={0.5}
+              className="mp-input"
+              value={whiteMinutes}
+              onChange={(e) => {
+                setPresetId('custom');
+                setWhiteMinutes(e.target.value);
+              }}
+            />
+          </div>
+          <div className="mp-field">
+            <label className="settings-label" htmlFor="mp-black-min">Black (min)</label>
+            <input
+              id="mp-black-min"
+              type="number"
+              min={0.25}
+              max={180}
+              step={0.5}
+              className="mp-input"
+              value={blackMinutes}
+              onChange={(e) => {
+                setPresetId('custom');
+                setBlackMinutes(e.target.value);
+              }}
+            />
+          </div>
+          <div className="mp-field">
+            <label className="settings-label" htmlFor="mp-increment">Inc (sec)</label>
+            <input
+              id="mp-increment"
+              type="number"
+              min={0}
+              max={180}
+              step={1}
+              className="mp-input"
+              value={incrementSec}
+              onChange={(e) => {
+                setPresetId('custom');
+                setIncrementSec(e.target.value);
+              }}
+            />
+          </div>
+        </div>
+      )}
+    </>
+  );
+
+  return (
+    <div
+      className="mp-backdrop"
+      role="presentation"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+      onWheel={(e) => e.stopPropagation()}
+      onPointerDown={(e) => e.stopPropagation()}
+    >
+      <div
+        className="mp-dialog"
+        id="multiplayer-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="mp-modal-title"
+      >
+        <div className="mp-header">
+          <div>
+            <div className="mp-eyebrow">Live &amp; Local Matches</div>
+            <h2 className="mp-title" id="mp-modal-title">Multiplayer</h2>
+          </div>
+          <button
+            type="button"
+            className="settings-close"
+            ref={closeBtnRef}
+            aria-label="Close multiplayer menu"
+            onClick={onClose}
+          >
+            ✕
+          </button>
+        </div>
+
+        <div className="mp-tabs" role="tablist" aria-label="Multiplayer modes">
+          <button
+            type="button"
+            role="tab"
+            id="mp-tab-local"
+            aria-selected={tab === 'local'}
+            aria-controls="mp-panel-local"
+            className={`mp-tab ${tab === 'local' ? 'active' : ''}`}
+            onClick={() => setTab('local')}
+          >
+            Pass &amp; Play (Offline)
+          </button>
+          <button
+            type="button"
+            role="tab"
+            id="mp-tab-online"
+            aria-selected={tab === 'online'}
+            aria-controls="mp-panel-online"
+            className={`mp-tab ${tab === 'online' ? 'active' : ''}`}
+            onClick={() => setTab('online')}
+          >
+            Online Private Room
+          </button>
+        </div>
+
+        <div className="mp-body">
+          {tab === 'local' && (
+            <div id="mp-panel-local" role="tabpanel" aria-labelledby="mp-tab-local" className="mp-panel">
+              {inLocalMatch && (
+                <div className="mp-active-banner">
+                  <div>
+                    <div className="mp-active-title">Pass &amp; Play Active</div>
+                    <div className="mp-active-sub">No AI moves • Live skin changes apply right away</div>
+                  </div>
+                  <div className="mp-active-actions">
+                    <button type="button" className="hud-btn" onClick={handleRematch}>
+                      Rematch
+                    </button>
+                    <button type="button" className="hud-btn mp-danger-btn" onClick={handleLeave}>
+                      Leave
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              <div className="settings-section-label">Player Piece Skins</div>
+              <div className="mp-grid-2">
+                <div className="mp-field">
+                  <label className="settings-label" htmlFor="mp-white-skin">White Pieces</label>
+                  <select
+                    id="mp-white-skin"
+                    className="hud-select settings-select mp-full"
+                    value={whiteSkin}
+                    onChange={(e) => handleLiveLocalSkinChange('w', e.target.value as PieceSkin)}
+                  >
+                    {PIECE_SKIN_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+                <div className="mp-field">
+                  <label className="settings-label" htmlFor="mp-black-skin">Black Pieces</label>
+                  <select
+                    id="mp-black-skin"
+                    className="hud-select settings-select mp-full"
+                    value={blackSkin}
+                    onChange={(e) => handleLiveLocalSkinChange('b', e.target.value as PieceSkin)}
+                  >
+                    {PIECE_SKIN_OPTIONS.map((opt) => (
+                      <option key={opt.id} value={opt.id}>{opt.label}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {renderHostControls()}
+
+              <div className="mp-footer">
+                <span className="settings-hint">Runs fully offline on this device. No AI moves.</span>
+                <button
+                  type="button"
+                  id="btn-start-local-match"
+                  className="mp-primary-btn"
+                  onClick={handleStartLocal}
+                >
+                  {inLocalMatch ? 'Restart With Settings' : 'Start Pass & Play'}
+                </button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'online' && (
+            <div id="mp-panel-online" role="tabpanel" aria-labelledby="mp-tab-online" className="mp-panel">
+              {!user ? (
+                <div className="mp-cloud-notice">
+                  <div className="mp-cloud-notice-title">Sign In to Play Online</div>
+                  <p className="mp-cloud-notice-text">
+                    Online Private Rooms verify seat ownership, turn order, and host permissions using your Google
+                    account so players cannot spoof moves or alter the opponent&apos;s settings.
+                  </p>
+                  <div className="mp-auth-actions">
+                    <button
+                      type="button"
+                      id="btn-mp-google-signin"
+                      className="mp-primary-btn"
+                      disabled={authBusy}
+                      onClick={handleSignIn}
+                    >
+                      {authBusy ? 'Signing in...' : 'Sign in with Google'}
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="mp-auth-bar">
+                  <div className="mp-auth-user">
+                    <span className="mp-auth-dot" aria-hidden="true"></span>
+                    <span>{user.displayName || user.email || 'Signed In'}</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="hud-btn mp-compact-btn"
+                    disabled={authBusy}
+                    onClick={handleSignOut}
+                  >
+                    Sign Out
+                  </button>
+                </div>
+              )}
+
+              {onlineError && <div className="mp-feedback error" role="alert">{onlineError}</div>}
+              {onlineNotice && <div className="mp-feedback notice" role="status">{onlineNotice}</div>}
+
+              {user && inOnlineMatch && onlineRoom && (
+                <>
+                  <div className="mp-room-card">
+                    <div className="mp-room-code-row">
+                      <div>
+                        <div className="mp-eyebrow">Private Room Code</div>
+                        <div className="mp-room-code">{onlineRoom.code}</div>
+                      </div>
+                      <div className="mp-active-actions">
+                        <button
+                          type="button"
+                          className="hud-btn mp-compact-btn"
+                          onClick={() => copyText(onlineRoom.code, `Copied code ${onlineRoom.code}!`)}
+                        >
+                          Copy Code
+                        </button>
+                        <button
+                          type="button"
+                          className="hud-btn mp-compact-btn"
+                          onClick={() => copyText(inviteUrl, 'Copied invite link!')}
+                        >
+                          Copy Link
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mp-seats">
+                      <div className="mp-seat">
+                        <span className="mp-seat-color white">W</span>
+                        <span>{onlineRoom.whiteName || 'Waiting for player...'}</span>
+                      </div>
+                      <div className="mp-seat">
+                        <span className="mp-seat-color black">B</span>
+                        <span>{onlineRoom.blackName || 'Waiting for player...'}</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mp-field">
+                    <label className="settings-label" htmlFor="mp-my-online-skin">
+                      Your Piece Skin ({onlineMyColor === 'w' ? 'White' : 'Black'})
+                    </label>
+                    <select
+                      id="mp-my-online-skin"
+                      className="hud-select settings-select mp-full"
+                      value={onlineMyColor === 'w' ? whiteSkin : blackSkin}
+                      onChange={(e) => handleMyOnlineSkinChange(e.target.value as PieceSkin)}
+                    >
+                      {PIECE_SKIN_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {canEditOnlineHostSettings && (
+                    <>
+                      {renderHostControls()}
+                      <button
+                        type="button"
+                        className="hud-btn"
+                        disabled={onlineBusy}
+                        onClick={handleUpdateOnlineHostSettings}
+                      >
+                        {onlineBusy ? 'Saving...' : 'Apply Host Settings'}
+                      </button>
+                    </>
+                  )}
+
+                  <div className="mp-footer">
+                    <button
+                      type="button"
+                      className="hud-btn mp-danger-btn"
+                      onClick={handleLeave}
+                    >
+                      Leave Room
+                    </button>
+                    <button
+                      type="button"
+                      className="mp-primary-btn"
+                      disabled={!onlineRoom.whiteUid || !onlineRoom.blackUid}
+                      onClick={handleRematch}
+                    >
+                      Rematch
+                    </button>
+                  </div>
+                </>
+              )}
+
+              {user && !inOnlineMatch && (
+                <>
+                  <div className="settings-section-label">Join Existing Room</div>
+                  <div className="mp-grid-2">
+                    <div className="mp-field">
+                      <label className="settings-label" htmlFor="mp-join-code">6-Char Room Code</label>
+                      <input
+                        id="mp-join-code"
+                        type="text"
+                        maxLength={6}
+                        placeholder="K7Q2MX"
+                        className="mp-input mp-code-input"
+                        value={joinCodeInput}
+                        onChange={(e) =>
+                          setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))
+                        }
+                      />
+                    </div>
+                    <div className="mp-field">
+                      <label className="settings-label" htmlFor="mp-join-skin">Your Piece Skin</label>
+                      <select
+                        id="mp-join-skin"
+                        className="hud-select settings-select mp-full"
+                        value={joinerSkin}
+                        onChange={(e) => setJoinerSkin(e.target.value as PieceSkin)}
+                      >
+                        {PIECE_SKIN_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    id="btn-join-online-room"
+                    className="hud-btn"
+                    disabled={onlineBusy || joinCodeInput.length !== 6}
+                    onClick={handleJoinOnline}
+                  >
+                    {onlineBusy ? 'Connecting...' : 'Join / Reconnect'}
+                  </button>
+
+                  <div className="settings-section-label">Create Private Room (Host)</div>
+                  <div className="mp-grid-2">
+                    <div className="mp-field">
+                      <label className="settings-label" htmlFor="mp-online-side">Your Side</label>
+                      <select
+                        id="mp-online-side"
+                        className="hud-select settings-select mp-full"
+                        value={hostSide}
+                        onChange={(e) => setHostSide(e.target.value === 'b' ? 'b' : 'w')}
+                      >
+                        <option value="w">White</option>
+                        <option value="b">Black</option>
+                      </select>
+                    </div>
+                    <div className="mp-field">
+                      <label className="settings-label" htmlFor="mp-online-host-skin">Your Piece Skin</label>
+                      <select
+                        id="mp-online-host-skin"
+                        className="hud-select settings-select mp-full"
+                        value={hostSide === 'w' ? whiteSkin : blackSkin}
+                        onChange={(e) =>
+                          hostSide === 'w'
+                            ? setWhiteSkin(e.target.value as PieceSkin)
+                            : setBlackSkin(e.target.value as PieceSkin)
+                        }
+                      >
+                        {PIECE_SKIN_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>{opt.label}</option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  {renderHostControls()}
+
+                  <div className="mp-footer" style={{ justifyContent: 'flex-end' }}>
+                    <button
+                      type="button"
+                      id="btn-create-online-room"
+                      className="mp-primary-btn"
+                      disabled={onlineBusy}
+                      onClick={handleCreateOnline}
+                    >
+                      {onlineBusy ? 'Creating...' : 'Create Private Room'}
+                    </button>
+                  </div>
+                </>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

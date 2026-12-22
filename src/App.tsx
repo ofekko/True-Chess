@@ -1,10 +1,22 @@
 import { useEffect, useRef, useState } from 'react';
 import { initWizardChess } from './wizardChessEngine.js';
 import SettingsMenu from './SettingsMenu';
+import MultiplayerModal from './MultiplayerModal';
+import { normalizeRoomCode } from './chess/multiplayerState';
 
 export default function App() {
   const initializedRef = useRef(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
+  const [moveLogCollapsed, setMoveLogCollapsed] = useState(false);
+  const [inviteCode] = useState<string>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      return normalizeRoomCode(params.get('room')) ?? '';
+    } catch {
+      return '';
+    }
+  });
+  const [multiplayerOpen, setMultiplayerOpen] = useState(() => Boolean(inviteCode));
 
   useEffect(() => {
     if (initializedRef.current) return;
@@ -78,6 +90,16 @@ export default function App() {
             <span className="timer-label">Time</span>
             <span className="timer-value" id="game-timer-value">00:00</span>
           </div>
+          <div className="dual-clock-wrap" id="dual-clock-wrap" hidden aria-label="Player clocks">
+            <div className="player-clock white" id="clock-white">
+              <span className="player-clock-label">W</span>
+              <span className="player-clock-value" id="clock-white-value">10:00</span>
+            </div>
+            <div className="player-clock black" id="clock-black">
+              <span className="player-clock-label">B</span>
+              <span className="player-clock-value" id="clock-black-value">10:00</span>
+            </div>
+          </div>
         </div>
 
         <button
@@ -134,6 +156,18 @@ export default function App() {
           <div className="mobile-sheet-section-label">Game Actions</div>
 
           <button
+            type="button"
+            className="hud-btn"
+            id="btn-multiplayer"
+            title="Open Pass & Play and Online Private Room options"
+            onClick={() => {
+              setMobileSheetOpen(false);
+              setMultiplayerOpen(true);
+            }}
+          >
+            Multiplayer
+          </button>
+          <button
             className="hud-btn"
             id="btn-side-toggle"
             title="Switch between Playing as White and Playing as Black"
@@ -166,6 +200,36 @@ export default function App() {
             onClick={() => setMobileSheetOpen(false)}
           >
             Revert to Previous Move
+          </button>
+          <button
+            type="button"
+            className="hud-btn mp-danger-btn"
+            id="btn-resign"
+            style={{ display: 'none' }}
+            title="Resign the current multiplayer match"
+            onClick={() => setMobileSheetOpen(false)}
+          >
+            Resign
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            id="btn-rematch"
+            style={{ display: 'none' }}
+            title="Start a rematch with the same match settings"
+            onClick={() => setMobileSheetOpen(false)}
+          >
+            Rematch
+          </button>
+          <button
+            type="button"
+            className="hud-btn"
+            id="btn-leave-multi"
+            style={{ display: 'none' }}
+            title="Leave multiplayer and return to single player"
+            onClick={() => setMobileSheetOpen(false)}
+          >
+            Leave Match
           </button>
           <button
             className="hud-btn"
@@ -231,6 +295,42 @@ export default function App() {
 
       <div id="ai-negotiation-banner" className="ai-negotiation-banner" role="status" aria-live="polite"></div>
 
+      <aside
+        id="move-history-panel"
+        className={`move-log-panel ${moveLogCollapsed ? 'collapsed' : ''}`}
+        aria-label="Move history log"
+        onWheel={(e) => e.stopPropagation()}
+        onPointerDown={(e) => e.stopPropagation()}
+      >
+        <div className="move-log-header">
+          <div className="move-log-title-wrap">
+            <span className="move-log-title">Move Log</span>
+            <span id="move-history-count" className="move-log-count">0 moves</span>
+          </div>
+          <button
+            type="button"
+            id="btn-toggle-move-log"
+            className="move-log-toggle"
+            aria-expanded={!moveLogCollapsed}
+            aria-controls="move-history-list"
+            title={moveLogCollapsed ? 'Expand move log' : 'Collapse move log'}
+            onClick={() => setMoveLogCollapsed((prev) => !prev)}
+          >
+            {moveLogCollapsed ? '+' : '−'}
+          </button>
+        </div>
+        <div
+          id="move-history-list"
+          className="move-log-list"
+          role="log"
+          aria-live="polite"
+          aria-label="Completed chess moves"
+          hidden={moveLogCollapsed}
+        >
+          <div className="move-log-empty">No completed moves yet</div>
+        </div>
+      </aside>
+
       <div id="hud-bottom">
         <div className="hint-pill" id="controls-hint">
           <strong>Controls:</strong> Click Piece to Move &nbsp;•&nbsp; Left-Drag: Orbit &nbsp;•&nbsp; Right-Drag: Pan &nbsp;•&nbsp; Scroll: Dolly / Reset Zoom &nbsp;•&nbsp; Shift+Scroll: Zoom &nbsp;•&nbsp; WASD + Q/E: Fly (Shift: Fast) &nbsp;•&nbsp; 1-4: Views &nbsp;•&nbsp; H: Hide UI
@@ -263,6 +363,12 @@ export default function App() {
           </div>
         </div>
       </div>
+
+      <MultiplayerModal
+        open={multiplayerOpen}
+        onClose={() => setMultiplayerOpen(false)}
+        initialInviteCode={inviteCode}
+      />
     </>
   );
 }

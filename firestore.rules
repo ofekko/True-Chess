@@ -1,0 +1,312 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.uid is string && request.auth.uid.size() > 0;
+    }
+
+    function isValidRoomCode(code) {
+      return code is string && code.matches('^[A-HJ-NP-Z2-9]{6}$');
+    }
+
+    function isValidPieceSkin(skin) {
+      return skin in ['marble', 'animated', 'cream-marble', 'copper-slate', 'walnut-oak', 'carrara-green'];
+    }
+
+    function isValidBoardSkin(skin) {
+      return skin in ['classic', 'cream-marble', 'copper-slate', 'walnut-oak', 'carrara-green'];
+    }
+
+    function isValidTimeControl(tc) {
+      return tc is map
+        && tc.keys().hasOnly(['enabled', 'whiteSeconds', 'blackSeconds', 'incrementSeconds'])
+        && tc.enabled is bool
+        && tc.whiteSeconds is number && tc.whiteSeconds >= 15 && tc.whiteSeconds <= 10800
+        && tc.blackSeconds is number && tc.blackSeconds >= 15 && tc.blackSeconds <= 10800
+        && tc.incrementSeconds is number && tc.incrementSeconds >= 0 && tc.incrementSeconds <= 180;
+    }
+
+    function isValidHostSettings(hs) {
+      return hs is map
+        && hs.keys().hasOnly([
+          'boardSkin',
+          'disablePieceAnimations',
+          'disableCinematicCaptures',
+          'cinematicOverrideFreeCam',
+          'timeControl'
+        ])
+        && isValidBoardSkin(hs.boardSkin)
+        && hs.disablePieceAnimations is bool
+        && hs.disableCinematicCaptures is bool
+        && hs.cinematicOverrideFreeCam is bool
+        && isValidTimeControl(hs.timeControl);
+    }
+
+    function isValidDisplayName(name) {
+      return name == null || (name is string && name.size() <= 40);
+    }
+
+    function isValidOptionalUid(uid) {
+      return uid == null || (uid is string && uid.size() > 0 && uid.size() <= 128);
+    }
+
+    function isValidEndReason(reason) {
+      return reason in ['', 'checkmate_w', 'checkmate_b', 'stalemate', 'resign_w', 'resign_b', 'timeout_w', 'timeout_b'];
+    }
+
+    function isValidClockMs(ms) {
+      return ms is number && ms >= 0 && ms <= 10800000;
+    }
+
+    function isSeatedPlayer(data) {
+      return isSignedIn() && (data.whiteUid == request.auth.uid || data.blackUid == request.auth.uid);
+    }
+
+    function isRoomDocShape(data, roomCode) {
+      return data.keys().hasOnly([
+          'code',
+          'status',
+          'hostUid',
+          'whiteUid',
+          'blackUid',
+          'whiteName',
+          'blackName',
+          'whiteSkin',
+          'blackSkin',
+          'hostSettings',
+          'turn',
+          'moveSeq',
+          'whiteClockMs',
+          'blackClockMs',
+          'clockRunning',
+          'lastMoveAtMs',
+          'resetCount',
+          'endReason',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.code == roomCode
+        && data.status in ['waiting', 'playing', 'ended']
+        && data.hostUid is string && data.hostUid.size() > 0 && data.hostUid.size() <= 128
+        && isValidOptionalUid(data.whiteUid)
+        && isValidOptionalUid(data.blackUid)
+        && isValidDisplayName(data.whiteName)
+        && isValidDisplayName(data.blackName)
+        && isValidPieceSkin(data.whiteSkin)
+        && isValidPieceSkin(data.blackSkin)
+        && isValidHostSettings(data.hostSettings)
+        && data.turn in ['w', 'b']
+        && data.moveSeq is int && data.moveSeq >= 0 && data.moveSeq <= 1000
+        && isValidClockMs(data.whiteClockMs)
+        && isValidClockMs(data.blackClockMs)
+        && data.clockRunning is bool
+        && data.lastMoveAtMs is number && data.lastMoveAtMs >= 0
+        && data.resetCount is int && data.resetCount >= 0 && data.resetCount <= 500
+        && isValidEndReason(data.endReason)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /rooms/{roomCode} {
+      // Allow direct lookup by room code for authenticated users; forbid listing/enumerating rooms.
+      allow get: if isSignedIn() && isValidRoomCode(roomCode);
+      allow list: if false;
+
+      allow create: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isRoomDocShape(request.resource.data, roomCode)
+        && request.resource.data.hostUid == request.auth.uid
+        && request.resource.data.status == 'waiting'
+        && request.resource.data.turn == 'w'
+        && request.resource.data.moveSeq == 0
+        && request.resource.data.resetCount == 0
+        && request.resource.data.endReason == ''
+        && request.resource.data.clockRunning == false
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && (
+          (request.resource.data.whiteUid == request.auth.uid && request.resource.data.blackUid == null)
+          || (request.resource.data.blackUid == request.auth.uid && request.resource.data.whiteUid == null)
+        )
+        && request.resource.data.whiteClockMs == request.resource.data.hostSettings.timeControl.whiteSeconds * 1000
+        && request.resource.data.blackClockMs == request.resource.data.hostSettings.timeControl.blackSeconds * 1000;
+
+      allow update: if isSignedIn()
+        && isValidRoomCode(roomCode)
+        && isRoomDocShape(request.resource.data, roomCode)
+        && request.resource.data.hostUid == resource.data.hostUid
+        && request.resource.data.createdAt == resource.data.createdAt
+        && request.resource.data.updatedAt == request.time
+        && (
+          // 1. Join an open seat while room is waiting
+          (
+            resource.data.status == 'waiting'
+            && request.resource.data.status == 'playing'
+            && !isSeatedPlayer(resource.data)
+            && (
+              (
+                resource.data.whiteUid == null
+                && request.resource.data.whiteUid == request.auth.uid
+                && request.resource.data.blackUid == resource.data.blackUid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['whiteUid', 'whiteName', 'whiteSkin', 'status', 'updatedAt'])
+              )
+              || (
+                resource.data.blackUid == null
+                && request.resource.data.blackUid == request.auth.uid
+                && request.resource.data.whiteUid == resource.data.whiteUid
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blackUid', 'blackName', 'blackSkin', 'status', 'updatedAt'])
+              )
+            )
+          )
+          // 2. Seated White player updates only their own piece skin
+          || (
+            resource.data.whiteUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['whiteSkin', 'updatedAt'])
+          )
+          // 3. Seated Black player updates only their own piece skin
+          || (
+            resource.data.blackUid == request.auth.uid
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blackSkin', 'updatedAt'])
+          )
+          // 4. Host edits board / controls / time control before the first move of a round
+          || (
+            resource.data.hostUid == request.auth.uid
+            && resource.data.moveSeq == 0
+            && resource.data.endReason == ''
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostSettings', 'whiteClockMs', 'blackClockMs', 'updatedAt'])
+            && request.resource.data.whiteClockMs == request.resource.data.hostSettings.timeControl.whiteSeconds * 1000
+            && request.resource.data.blackClockMs == request.resource.data.hostSettings.timeControl.blackSeconds * 1000
+          )
+          // 5. Commit a turn move atomically with a new move document in the current round
+          || (
+            resource.data.status == 'playing'
+            && resource.data.endReason == ''
+            && (
+              (resource.data.turn == 'w' && resource.data.whiteUid == request.auth.uid)
+              || (resource.data.turn == 'b' && resource.data.blackUid == request.auth.uid)
+            )
+            && request.resource.data.moveSeq == resource.data.moveSeq + 1
+            && request.resource.data.turn == (resource.data.turn == 'w' ? 'b' : 'w')
+            && request.resource.data.resetCount == resource.data.resetCount
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'turn',
+              'moveSeq',
+              'whiteClockMs',
+              'blackClockMs',
+              'clockRunning',
+              'lastMoveAtMs',
+              'status',
+              'endReason',
+              'updatedAt'
+            ])
+            && existsAfter(/databases/$(database)/documents/rooms/$(roomCode)/rounds/$(string(resource.data.resetCount))/moves/$(string(request.resource.data.moveSeq)))
+            && getAfter(/databases/$(database)/documents/rooms/$(roomCode)/rounds/$(string(resource.data.resetCount))/moves/$(string(request.resource.data.moveSeq))).data.color == resource.data.turn
+            && (
+              (request.resource.data.status == 'playing' && request.resource.data.endReason == '')
+              || (
+                request.resource.data.status == 'ended'
+                && request.resource.data.endReason in ['checkmate_w', 'checkmate_b', 'stalemate']
+                && request.resource.data.clockRunning == false
+              )
+            )
+          )
+          // 6. Resign (player can only resign their own color) or flag timeout
+          || (
+            resource.data.status == 'playing'
+            && resource.data.endReason == ''
+            && isSeatedPlayer(resource.data)
+            && request.resource.data.status == 'ended'
+            && request.resource.data.clockRunning == false
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'endReason', 'clockRunning', 'whiteClockMs', 'blackClockMs', 'updatedAt'])
+            && (
+              (request.resource.data.endReason == 'resign_w' && resource.data.whiteUid == request.auth.uid)
+              || (request.resource.data.endReason == 'resign_b' && resource.data.blackUid == request.auth.uid)
+              || (request.resource.data.endReason == 'timeout_w' && resource.data.hostSettings.timeControl.enabled == true && request.resource.data.whiteClockMs == 0)
+              || (request.resource.data.endReason == 'timeout_b' && resource.data.hostSettings.timeControl.enabled == true && request.resource.data.blackClockMs == 0)
+            )
+          )
+          // 7. Rematch (either seated player once both seats are filled)
+          || (
+            isSeatedPlayer(resource.data)
+            && resource.data.whiteUid != null
+            && resource.data.blackUid != null
+            && request.resource.data.resetCount == resource.data.resetCount + 1
+            && request.resource.data.moveSeq == 0
+            && request.resource.data.turn == 'w'
+            && request.resource.data.status == 'playing'
+            && request.resource.data.endReason == ''
+            && request.resource.data.clockRunning == false
+            && request.resource.data.whiteClockMs == resource.data.hostSettings.timeControl.whiteSeconds * 1000
+            && request.resource.data.blackClockMs == resource.data.hostSettings.timeControl.blackSeconds * 1000
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status',
+              'turn',
+              'moveSeq',
+              'whiteClockMs',
+              'blackClockMs',
+              'clockRunning',
+              'lastMoveAtMs',
+              'resetCount',
+              'endReason',
+              'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if false;
+
+      match /rounds/{roundId}/moves/{seqId} {
+        function canCreateMove() {
+          let roomBefore = get(/databases/$(database)/documents/rooms/$(roomCode)).data;
+          let roomAfter = getAfter(/databases/$(database)/documents/rooms/$(roomCode)).data;
+          return roundId == string(roomBefore.resetCount)
+            && roomBefore.status == 'playing'
+            && roomBefore.endReason == ''
+            && roomBefore.turn == request.resource.data.color
+            && (
+              (request.resource.data.color == 'w' && roomBefore.whiteUid == request.auth.uid)
+              || (request.resource.data.color == 'b' && roomBefore.blackUid == request.auth.uid)
+            )
+            && request.resource.data.seq == roomBefore.moveSeq + 1
+            && roomAfter.moveSeq == request.resource.data.seq
+            && roomAfter.turn == (request.resource.data.color == 'w' ? 'b' : 'w');
+        }
+
+        // Only seated participants may read move history for a room
+        allow read: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && isSeatedPlayer(get(/databases/$(database)/documents/rooms/$(roomCode)).data);
+
+        // Append-only moves committed atomically with parent room moveSeq increment and turn flip
+        allow create: if isSignedIn()
+          && isValidRoomCode(roomCode)
+          && request.resource.data.keys().hasOnly(['seq', 'color', 'from', 'to', 'promotion', 'byUid', 'createdAt'])
+          && request.resource.data.byUid == request.auth.uid
+          && request.resource.data.createdAt == request.time
+          && request.resource.data.seq is int
+          && string(request.resource.data.seq) == seqId
+          && request.resource.data.color in ['w', 'b']
+          && request.resource.data.from is map
+          && request.resource.data.from.keys().hasOnly(['r', 'c'])
+          && request.resource.data.from.r is int && request.resource.data.from.r >= 0 && request.resource.data.from.r < 8
+          && request.resource.data.from.c is int && request.resource.data.from.c >= 0 && request.resource.data.from.c < 8
+          && request.resource.data.to is map
+          && request.resource.data.to.keys().hasOnly(['r', 'c'])
+          && request.resource.data.to.r is int && request.resource.data.to.r >= 0 && request.resource.data.to.r < 8
+          && request.resource.data.to.c is int && request.resource.data.to.c >= 0 && request.resource.data.to.c < 8
+          && !(request.resource.data.from.r == request.resource.data.to.r && request.resource.data.from.c == request.resource.data.to.c)
+          && (request.resource.data.promotion == null || request.resource.data.promotion in ['queen', 'rook', 'bishop', 'knight'])
+          && canCreateMove();
+
+        allow update, delete: if false;
+      }
+    }
+
+    // Deny everything else by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
