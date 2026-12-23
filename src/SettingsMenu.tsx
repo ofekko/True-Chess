@@ -11,7 +11,6 @@ import {
 } from './settings/gameSettings';
 import { uiParticles } from './particles/uiOverlay';
 import SkinSwatchPicker from './SkinSwatchPicker';
-import { OrnateFrame } from './components/OrnateAssets';
 
 type SettingsTab = 'look' | 'effects' | 'match';
 
@@ -148,14 +147,13 @@ export default function SettingsMenu() {
       {open && (
         <div className="settings-panel-elev">
           <div
-            className="settings-panel engraved-panel ornate"
+            className="settings-panel engraved-panel"
             id="settings-panel"
             ref={panelRef}
             role="dialog"
             aria-label="Settings"
             data-settings-panel
           >
-            <OrnateFrame />
             <div className="settings-header">
               <span className="settings-title">Settings</span>
               <button
