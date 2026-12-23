@@ -1594,7 +1594,8 @@ export function initWizardChess() {
       }
       scheduleFractureSourceWarmup();
 
-      document.getElementById('loading-overlay')?.classList.add('hidden');
+      document.getElementById('loading-overlay')?.classList.add('loaded');
+      window.dispatchEvent(new CustomEvent('wizard-chess-loaded'));
     }
 
     function createMarblePieceMaterial(map, isWhite) {

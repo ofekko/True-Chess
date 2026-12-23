@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { User } from 'firebase/auth';
 import type { Unsubscribe } from 'firebase/firestore';
 import {
@@ -41,6 +41,8 @@ import {
   type OnlineMoveDoc,
   type OnlineRoomDoc,
 } from './firebase/onlineRooms';
+import { uiParticles } from './particles/uiOverlay';
+import SkinSwatchPicker from './SkinSwatchPicker';
 
 interface MultiplayerSnapshot {
   gameMode: 'single' | 'local' | 'multi';
@@ -89,9 +91,20 @@ function getApi(): WizardChessApi | undefined {
   return (window as unknown as { wizardChess?: WizardChessApi }).wizardChess;
 }
 
-type ModalTab = 'local' | 'online';
+export type ModalTab = 'local' | 'online';
+type OnlineSubTab = 'create' | 'join';
 
 const DISPLAY_NAME_STORAGE_KEY = 'truechess:displayName';
+
+const TIME_CHIP_LABELS: Record<TimeControlPresetId, string> = {
+  unlimited: 'No Limit',
+  bullet_1_0: '1+0',
+  blitz_3_2: '3+2',
+  blitz_5_0: '5+0',
+  rapid_10_0: '10+0',
+  rapid_15_10: '15+10',
+  custom: 'Custom',
+};
 
 function readStoredDisplayName(): string | null {
   try {
@@ -135,13 +148,19 @@ export default function MultiplayerModal({
   open,
   onClose,
   initialInviteCode = '',
+  requestedTab = null,
 }: {
   open: boolean;
   onClose: () => void;
   initialInviteCode?: string;
+  requestedTab?: ModalTab | null;
 }) {
   const [tab, setTab] = useState<ModalTab>(initialInviteCode ? 'online' : 'local');
+  const [onlineSubTab, setOnlineSubTab] = useState<OnlineSubTab>(initialInviteCode ? 'join' : 'create');
   const [snapshot, setSnapshot] = useState<MultiplayerSnapshot | null>(null);
+  const [copiedField, setCopiedField] = useState<'code' | 'link' | null>(null);
+  const [createSettingsOpen, setCreateSettingsOpen] = useState(false);
+  const [hostSettingsOpen, setHostSettingsOpen] = useState(false);
 
   // Firebase Auth state
   const [user, setUser] = useState<User | null>(null);
@@ -156,7 +175,6 @@ export default function MultiplayerModal({
   const [joinCodeInput, setJoinCodeInput] = useState(initialInviteCode);
   const [hostSide, setHostSide] = useState<SideColor>('w');
   const [joinerSkin, setJoinerSkin] = useState<PieceSkin>(gameSettings.get().pieceSkin);
-  // Online display name: saved custom name wins; otherwise pre-filled from the Google profile once known.
   const [displayName, setDisplayName] = useState<string>(() => readStoredDisplayName() ?? '');
   const displayNameTouchedRef = useRef(readStoredDisplayName() !== null);
 
@@ -177,22 +195,24 @@ export default function MultiplayerModal({
   const [incrementSec, setIncrementSec] = useState('0');
 
   const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const modalRef = useRef<HTMLDivElement>(null);
+  const lastModalRect = useRef<DOMRect | null>(null);
   const roomUnsubRef = useRef<Unsubscribe | null>(null);
   const movesUnsubRef = useRef<Unsubscribe | null>(null);
   const activeRoundRef = useRef<number>(-1);
   const activeRoomCodeRef = useRef<string | null>(null);
   const userRef = useRef<User | null>(null);
+  const copiedTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
     userRef.current = user;
   }, [user]);
 
   useEffect(() => {
-    if (initialInviteCode) {
-      setTab('online');
-      setJoinCodeInput(initialInviteCode);
+    if (open && requestedTab) {
+      setTab(requestedTab);
     }
-  }, [initialInviteCode]);
+  }, [open, requestedTab]);
 
   useEffect(() => {
     if (displayNameTouchedRef.current || !user || user.isAnonymous || !user.displayName) return;
@@ -219,6 +239,7 @@ export default function MultiplayerModal({
     return () => {
       unsub();
       cleanupOnlineListeners();
+      if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
     };
   }, [cleanupOnlineListeners]);
 
@@ -236,6 +257,23 @@ export default function MultiplayerModal({
     window.addEventListener('wizard-chess-mode-change', onModeChange);
     return () => window.removeEventListener('wizard-chess-mode-change', onModeChange);
   }, []);
+
+  // Particle transition on modal open/close; re-measure on tab/step size changes
+  useLayoutEffect(() => {
+    if (open && modalRef.current) {
+      lastModalRect.current = modalRef.current.getBoundingClientRect();
+      uiParticles.panelTransition(lastModalRect.current, 'in');
+    } else if (!open && lastModalRect.current) {
+      uiParticles.panelTransition(lastModalRect.current, 'out');
+      lastModalRect.current = null;
+    }
+  }, [open]);
+
+  useLayoutEffect(() => {
+    if (open && modalRef.current) {
+      lastModalRect.current = modalRef.current.getBoundingClientRect();
+    }
+  }, [open, tab, onlineSubTab, onlineRoom, createSettingsOpen, hostSettingsOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -439,7 +477,7 @@ export default function MultiplayerModal({
   };
 
   const handleSignOut = async () => {
-    if (inOnlineMatch) return; // Never drop an (anonymous) seat mid-room; leave the room first.
+    if (inOnlineMatch) return;
     setAuthBusy(true);
     try {
       if (snapshot?.gameMode === 'multi') {
@@ -537,13 +575,16 @@ export default function MultiplayerModal({
     }
   };
 
-  const copyText = async (text: string, message: string) => {
+  const copyText = async (field: 'code' | 'link', text: string, message: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setOnlineNotice(message);
     } catch {
       setOnlineNotice(text);
     }
+    setCopiedField(field);
+    if (copiedTimerRef.current !== null) window.clearTimeout(copiedTimerRef.current);
+    copiedTimerRef.current = window.setTimeout(() => setCopiedField(null), 1500);
   };
 
   const cinematicsActive = !disableAnimations && !disableCinematics;
@@ -554,10 +595,14 @@ export default function MultiplayerModal({
   const inviteUrl = onlineRoom
     ? `${window.location.origin}${window.location.pathname}?room=${encodeURIComponent(onlineRoom.code)}`
     : '';
+  const joinCodeValid = Boolean(normalizeRoomCode(joinCodeInput));
+  const presetChipIds: TimeControlPresetId[] = [
+    ...TIME_CONTROL_PRESETS.map((p) => p.id),
+    'custom',
+  ];
 
   const renderHostControls = () => (
-    <>
-      <div className="settings-section-label">Host Board &amp; Controls</div>
+    <div className="mp-host-controls">
       <div className="mp-field">
         <label className="settings-label" htmlFor="mp-board-skin">Board Skin</label>
         <select
@@ -570,9 +615,6 @@ export default function MultiplayerModal({
             <option key={opt.id} value={opt.id}>{opt.label}</option>
           ))}
         </select>
-      </div>
-      <div className="settings-hint">
-        Graphics options (particles, Optimize Lighting, motion blur) are chosen locally by each player in Settings.
       </div>
 
       <div className="mp-toggles">
@@ -616,12 +658,12 @@ export default function MultiplayerModal({
           />
           <span className="settings-toggle-text">
             <span className="settings-label">Disable cinematic captures</span>
-            <span className="settings-hint">Skips capture duel camera; captured piece shatters cleanly.</span>
+            <span className="settings-hint">Skips the duel camera; captured pieces shatter immediately.</span>
           </span>
         </label>
 
         <label
-          className={`settings-toggle ${cinematicsActive ? '' : 'is-disabled'}`}
+          className={'settings-toggle' + (cinematicsActive ? '' : ' is-disabled')}
           htmlFor="mp-cinematic-override"
         >
           <input
@@ -634,43 +676,49 @@ export default function MultiplayerModal({
           />
           <span className="settings-toggle-text">
             <span className="settings-label">Cinematic captures override free cam</span>
-            <span className="settings-hint">Temporarily frames capture duels, then returns the camera.</span>
+            <span className="settings-hint">
+              {cinematicsActive
+                ? 'Captures frame the duel then return your camera.'
+                : 'Inactive while animations or cinematic captures are off.'}
+            </span>
           </span>
         </label>
       </div>
 
-      <div className="settings-section-label">Time Control (Per Player)</div>
       <div className="mp-field">
-        <label className="settings-label" htmlFor="mp-time-preset">Preset</label>
-        <select
-          id="mp-time-preset"
-          className="hud-select settings-select mp-full"
-          value={presetId}
-          onChange={(e) => handlePresetChange(e.target.value as TimeControlPresetId)}
-        >
-          {TIME_CONTROL_PRESETS.map((p) => (
-            <option key={p.id} value={p.id}>{p.label}</option>
-          ))}
-          <option value="custom">Custom (Per Player)</option>
-        </select>
+        <span className="settings-label">Time Control</span>
+        <div className="mp-chip-grid" role="radiogroup" aria-label="Time control preset">
+          {presetChipIds.map((pid) => {
+            const active = presetId === pid;
+            return (
+              <button
+                key={pid}
+                type="button"
+                role="radio"
+                aria-checked={active}
+                className={`mp-chip-btn ${active ? 'active' : ''}`}
+                onClick={() => handlePresetChange(pid)}
+              >
+                {TIME_CHIP_LABELS[pid]}
+              </button>
+            );
+          })}
+        </div>
       </div>
 
-      {timeEnabled && (
-        <div className="mp-grid-3">
+      {timeEnabled && presetId === 'custom' && (
+        <div className="mp-clock-grid">
           <div className="mp-field">
             <label className="settings-label" htmlFor="mp-white-min">White (min)</label>
             <input
               id="mp-white-min"
               type="number"
+              className="mp-input"
               min={0.25}
               max={180}
               step={0.5}
-              className="mp-input"
               value={whiteMinutes}
-              onChange={(e) => {
-                setPresetId('custom');
-                setWhiteMinutes(e.target.value);
-              }}
+              onChange={(e) => setWhiteMinutes(e.target.value)}
             />
           </div>
           <div className="mp-field">
@@ -678,411 +726,485 @@ export default function MultiplayerModal({
             <input
               id="mp-black-min"
               type="number"
+              className="mp-input"
               min={0.25}
               max={180}
               step={0.5}
-              className="mp-input"
               value={blackMinutes}
-              onChange={(e) => {
-                setPresetId('custom');
-                setBlackMinutes(e.target.value);
-              }}
+              onChange={(e) => setBlackMinutes(e.target.value)}
             />
           </div>
           <div className="mp-field">
-            <label className="settings-label" htmlFor="mp-increment">Inc (sec)</label>
+            <label className="settings-label" htmlFor="mp-inc-sec">Inc (sec)</label>
             <input
-              id="mp-increment"
+              id="mp-inc-sec"
               type="number"
+              className="mp-input"
               min={0}
               max={180}
               step={1}
-              className="mp-input"
               value={incrementSec}
-              onChange={(e) => {
-                setPresetId('custom');
-                setIncrementSec(e.target.value);
-              }}
+              onChange={(e) => setIncrementSec(e.target.value)}
             />
           </div>
         </div>
       )}
-    </>
+    </div>
   );
+
+  const onlineStatusText = onlineRoom
+    ? onlineRoom.status === 'waiting'
+      ? 'Waiting for opponent to join…'
+      : onlineRoom.status === 'playing'
+        ? 'Match in progress'
+        : 'Match ended'
+    : '';
 
   return (
     <div
       className="mp-backdrop"
-      role="presentation"
+      id="mp-modal-backdrop"
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      onWheel={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
+      onWheel={(e) => e.stopPropagation()}
     >
-      <div
-        className="mp-dialog"
-        id="multiplayer-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="mp-modal-title"
-      >
-        <div className="mp-header">
-          <div>
-            <div className="mp-eyebrow">Live &amp; Local Matches</div>
-            <h2 className="mp-title" id="mp-modal-title">Multiplayer</h2>
-          </div>
-          <button
-            type="button"
-            className="settings-close"
-            ref={closeBtnRef}
-            aria-label="Close multiplayer menu"
-            onClick={onClose}
-          >
-            ✕
-          </button>
-        </div>
+      <div className="mp-modal-elev">
+        <div
+          className="mp-modal engraved-panel"
+          id="mp-modal"
+          ref={modalRef}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="mp-modal-title"
+        >
+          <div className="mp-sheet-handle" aria-hidden="true" />
 
-        <div className="mp-tabs" role="tablist" aria-label="Multiplayer modes">
-          <button
-            type="button"
-            role="tab"
-            id="mp-tab-local"
-            aria-selected={tab === 'local'}
-            aria-controls="mp-panel-local"
-            className={`mp-tab ${tab === 'local' ? 'active' : ''}`}
-            onClick={() => setTab('local')}
-          >
-            Pass &amp; Play (Offline)
-          </button>
-          <button
-            type="button"
-            role="tab"
-            id="mp-tab-online"
-            aria-selected={tab === 'online'}
-            aria-controls="mp-panel-online"
-            className={`mp-tab ${tab === 'online' ? 'active' : ''}`}
-            onClick={() => setTab('online')}
-          >
-            Online Private Room
-          </button>
-        </div>
-
-        <div className="mp-body">
-          {tab === 'local' && (
-            <div id="mp-panel-local" role="tabpanel" aria-labelledby="mp-tab-local" className="mp-panel">
-              {inLocalMatch && (
-                <div className="mp-active-banner">
-                  <div>
-                    <div className="mp-active-title">Pass &amp; Play Active</div>
-                    <div className="mp-active-sub">No AI moves • Live skin changes apply right away</div>
-                  </div>
-                  <div className="mp-active-actions">
-                    <button type="button" className="hud-btn" onClick={handleRematch}>
-                      Rematch
-                    </button>
-                    <button type="button" className="hud-btn mp-danger-btn" onClick={handleLeave}>
-                      Leave
-                    </button>
-                  </div>
-                </div>
-              )}
-
-              <div className="settings-section-label">Player Piece Skins</div>
-              <div className="mp-grid-2">
-                <div className="mp-field">
-                  <label className="settings-label" htmlFor="mp-white-skin">White Pieces</label>
-                  <select
-                    id="mp-white-skin"
-                    className="hud-select settings-select mp-full"
-                    value={whiteSkin}
-                    onChange={(e) => handleLiveLocalSkinChange('w', e.target.value as PieceSkin)}
-                  >
-                    {PIECE_SKIN_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-                <div className="mp-field">
-                  <label className="settings-label" htmlFor="mp-black-skin">Black Pieces</label>
-                  <select
-                    id="mp-black-skin"
-                    className="hud-select settings-select mp-full"
-                    value={blackSkin}
-                    onChange={(e) => handleLiveLocalSkinChange('b', e.target.value as PieceSkin)}
-                  >
-                    {PIECE_SKIN_OPTIONS.map((opt) => (
-                      <option key={opt.id} value={opt.id}>{opt.label}</option>
-                    ))}
-                  </select>
-                </div>
-              </div>
-
-              {renderHostControls()}
-
-              <div className="mp-footer">
-                <span className="settings-hint">Runs fully offline on this device. No AI moves.</span>
-                <button
-                  type="button"
-                  id="btn-start-local-match"
-                  className="mp-primary-btn"
-                  onClick={handleStartLocal}
-                >
-                  {inLocalMatch ? 'Restart With Settings' : 'Start Pass & Play'}
-                </button>
-              </div>
+          <div className="mp-header">
+            <div>
+              <div className="mp-eyebrow">Live &amp; Local</div>
+              <h2 id="mp-modal-title" className="mp-title">Multiplayer</h2>
             </div>
-          )}
+            <button
+              ref={closeBtnRef}
+              type="button"
+              className="settings-close"
+              id="btn-mp-close"
+              aria-label="Close multiplayer menu"
+              onClick={onClose}
+            >
+              ✕
+            </button>
+          </div>
 
-          {tab === 'online' && (
-            <div id="mp-panel-online" role="tabpanel" aria-labelledby="mp-tab-online" className="mp-panel">
-              {user && !user.isAnonymous ? (
-                <div className="mp-auth-bar">
-                  <div className="mp-auth-user">
-                    <span className="mp-auth-dot" aria-hidden="true"></span>
-                    <span>{user.displayName || user.email || 'Signed In'}</span>
-                  </div>
-                  {!inOnlineMatch && (
-                    <button
-                      type="button"
-                      className="hud-btn mp-compact-btn"
-                      disabled={authBusy}
-                      onClick={handleSignOut}
-                    >
-                      Sign Out
-                    </button>
-                  )}
-                </div>
-              ) : (
-                !inOnlineMatch && (
-                  <div className="mp-auth-bar">
-                    <div className="mp-auth-user">
-                      <span>Playing as guest</span>
+          <div className="mp-tabs" role="tablist" aria-label="Multiplayer modes">
+            <button
+              type="button"
+              role="tab"
+              id="mp-tab-local"
+              aria-selected={tab === 'local'}
+              aria-controls="mp-panel-local"
+              className={`mp-tab ${tab === 'local' ? 'active' : ''}`}
+              onClick={() => setTab('local')}
+            >
+              Pass &amp; Play
+            </button>
+            <button
+              type="button"
+              role="tab"
+              id="mp-tab-online"
+              aria-selected={tab === 'online'}
+              aria-controls="mp-panel-online"
+              className={`mp-tab ${tab === 'online' ? 'active' : ''}`}
+              onClick={() => setTab('online')}
+            >
+              Online
+            </button>
+          </div>
+
+          <div className="mp-body">
+            {tab === 'local' && (
+              <div id="mp-panel-local" role="tabpanel" aria-labelledby="mp-tab-local" className="mp-panel">
+                {inLocalMatch && (
+                  <div className="mp-active-banner">
+                    <div>
+                      <div className="mp-active-title">Pass &amp; Play Active</div>
+                      <div className="mp-active-sub">No AI moves · Live skin changes apply right away</div>
                     </div>
-                    <button
-                      type="button"
-                      id="btn-mp-google-signin"
-                      className="hud-btn mp-compact-btn"
-                      disabled={authBusy || onlineBusy}
-                      onClick={handleSignIn}
-                    >
-                      {authBusy ? 'Signing in...' : 'Sign in with Google (optional)'}
-                    </button>
+                    <div className="mp-active-actions">
+                      <button type="button" className="hud-btn mp-compact-btn" onClick={handleRematch}>
+                        Rematch
+                      </button>
+                      <button type="button" className="hud-btn mp-compact-btn mp-danger-btn" onClick={handleLeave}>
+                        Leave
+                      </button>
+                    </div>
                   </div>
-                )
-              )}
+                )}
 
-              {!inOnlineMatch && (
                 <div className="mp-field">
-                  <label className="settings-label" htmlFor="mp-display-name">Display Name</label>
-                  <input
-                    id="mp-display-name"
-                    type="text"
-                    className="mp-input"
-                    maxLength={MAX_DISPLAY_NAME_LENGTH}
-                    placeholder="Guest"
-                    autoComplete="nickname"
-                    value={displayName}
-                    disabled={onlineBusy}
-                    onChange={(e) => handleDisplayNameChange(e.target.value)}
+                  <span className="settings-label">White Pieces</span>
+                  <SkinSwatchPicker
+                    id="mp-white-skin"
+                    label="White piece set"
+                    options={PIECE_SKIN_OPTIONS}
+                    value={whiteSkin}
+                    onChange={(next) => handleLiveLocalSkinChange('w', next as PieceSkin)}
+                    compact
                   />
                 </div>
-              )}
 
-              {onlineError && <div className="mp-feedback error" role="alert">{onlineError}</div>}
-              {onlineNotice && <div className="mp-feedback notice" role="status">{onlineNotice}</div>}
+                <div className="mp-field">
+                  <span className="settings-label">Black Pieces</span>
+                  <SkinSwatchPicker
+                    id="mp-black-skin"
+                    label="Black piece set"
+                    options={PIECE_SKIN_OPTIONS}
+                    value={blackSkin}
+                    onChange={(next) => handleLiveLocalSkinChange('b', next as PieceSkin)}
+                    compact
+                  />
+                </div>
 
-              {inOnlineMatch && onlineRoom && (
-                <>
-                  <div className="mp-room-card">
-                    <div className="mp-room-code-row">
-                      <div>
-                        <div className="mp-eyebrow">Private Room Code</div>
-                        <div className="mp-room-code">{onlineRoom.code}</div>
-                      </div>
-                      <div className="mp-active-actions">
-                        <button
-                          type="button"
-                          className="hud-btn mp-compact-btn"
-                          onClick={() => copyText(onlineRoom.code, `Copied code ${onlineRoom.code}!`)}
-                        >
-                          Copy Code
-                        </button>
-                        <button
-                          type="button"
-                          className="hud-btn mp-compact-btn"
-                          onClick={() => copyText(inviteUrl, 'Copied invite link!')}
-                        >
-                          Copy Link
-                        </button>
-                      </div>
-                    </div>
-                    <div className="mp-seats">
-                      <div className="mp-seat">
-                        <span className="mp-seat-color white">W</span>
-                        <span>{onlineRoom.whiteName || 'Waiting for player...'}</span>
-                      </div>
-                      <div className="mp-seat">
-                        <span className="mp-seat-color black">B</span>
-                        <span>{onlineRoom.blackName || 'Waiting for player...'}</span>
-                      </div>
-                    </div>
-                  </div>
+                {renderHostControls()}
 
-                  <div className="mp-field">
-                    <label className="settings-label" htmlFor="mp-my-online-skin">
-                      Your Piece Skin ({onlineMyColor === 'w' ? 'White' : 'Black'})
-                    </label>
-                    <select
-                      id="mp-my-online-skin"
-                      className="hud-select settings-select mp-full"
-                      value={onlineMyColor === 'w' ? whiteSkin : blackSkin}
-                      onChange={(e) => handleMyOnlineSkinChange(e.target.value as PieceSkin)}
-                    >
-                      {PIECE_SKIN_OPTIONS.map((opt) => (
-                        <option key={opt.id} value={opt.id}>{opt.label}</option>
-                      ))}
-                    </select>
-                  </div>
-
-                  {canEditOnlineHostSettings && (
-                    <>
-                      {renderHostControls()}
-                      <button
-                        type="button"
-                        className="hud-btn"
-                        disabled={onlineBusy}
-                        onClick={handleUpdateOnlineHostSettings}
-                      >
-                        {onlineBusy ? 'Saving...' : 'Apply Host Settings'}
-                      </button>
-                    </>
-                  )}
-
-                  <div className="mp-footer">
-                    <button
-                      type="button"
-                      className="hud-btn mp-danger-btn"
-                      onClick={handleLeave}
-                    >
-                      Leave Room
-                    </button>
-                    {onlineRoom.status === 'playing' && (
-                      <button
-                        type="button"
-                        className="hud-btn"
-                        onClick={handleResign}
-                      >
-                        Resign
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="mp-primary-btn"
-                      disabled={!canRematchOnlineRoom(onlineRoom.status, onlineRoom.whiteUid, onlineRoom.blackUid)}
-                      title={
-                        onlineRoom.status === 'playing'
-                          ? 'Finish or resign the current game before starting a rematch'
-                          : undefined
-                      }
-                      onClick={handleRematch}
-                    >
-                      Rematch
-                    </button>
-                  </div>
-                </>
-              )}
-
-              {!inOnlineMatch && (
-                <>
-                  <div className="settings-section-label">Join Existing Room</div>
-                  <div className="mp-grid-2">
-                    <div className="mp-field">
-                      <label className="settings-label" htmlFor="mp-join-code">6-Char Room Code</label>
-                      <input
-                        id="mp-join-code"
-                        type="text"
-                        maxLength={6}
-                        placeholder="K7Q2MX"
-                        className="mp-input mp-code-input"
-                        value={joinCodeInput}
-                        onChange={(e) =>
-                          setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 6))
-                        }
-                      />
-                    </div>
-                    <div className="mp-field">
-                      <label className="settings-label" htmlFor="mp-join-skin">Your Piece Skin</label>
-                      <select
-                        id="mp-join-skin"
-                        className="hud-select settings-select mp-full"
-                        value={joinerSkin}
-                        onChange={(e) => setJoinerSkin(e.target.value as PieceSkin)}
-                      >
-                        {PIECE_SKIN_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>{opt.label}</option>
-                        ))}
-                      </select>
-                    </div>
-                  </div>
+                <div className="mp-footer-inline">
+                  <span className="settings-hint">Runs fully offline on this device.</span>
                   <button
                     type="button"
-                    id="btn-join-online-room"
-                    className="hud-btn"
-                    disabled={onlineBusy || authBusy || joinCodeInput.length !== 6}
-                    onClick={handleJoinOnline}
+                    id="btn-start-local-match"
+                    className="mp-primary-btn"
+                    onClick={handleStartLocal}
                   >
-                    {onlineBusy ? 'Connecting...' : 'Join / Reconnect'}
+                    {inLocalMatch ? 'Restart With Settings' : 'Start Pass & Play'}
                   </button>
+                </div>
+              </div>
+            )}
 
-                  <div className="settings-section-label">Create Private Room (Host)</div>
-                  <div className="mp-grid-2">
-                    <div className="mp-field">
-                      <label className="settings-label" htmlFor="mp-online-side">Your Side</label>
-                      <select
-                        id="mp-online-side"
-                        className="hud-select settings-select mp-full"
-                        value={hostSide}
-                        onChange={(e) => setHostSide(e.target.value === 'b' ? 'b' : 'w')}
-                      >
-                        <option value="w">White</option>
-                        <option value="b">Black</option>
-                      </select>
+            {tab === 'online' && (
+              <div id="mp-panel-online" role="tabpanel" aria-labelledby="mp-tab-online" className="mp-panel">
+                {/* Auth pill row */}
+                {user && !user.isAnonymous ? (
+                  <div className="mp-auth-bar">
+                    <div className="mp-auth-user">
+                      <span className="mp-auth-dot" aria-hidden="true" />
+                      <span>{user.displayName || user.email || 'Signed In'}</span>
                     </div>
-                    <div className="mp-field">
-                      <label className="settings-label" htmlFor="mp-online-host-skin">Your Piece Skin</label>
-                      <select
-                        id="mp-online-host-skin"
-                        className="hud-select settings-select mp-full"
-                        value={hostSide === 'w' ? whiteSkin : blackSkin}
-                        onChange={(e) =>
-                          hostSide === 'w'
-                            ? setWhiteSkin(e.target.value as PieceSkin)
-                            : setBlackSkin(e.target.value as PieceSkin)
-                        }
+                    {!inOnlineMatch && (
+                      <button
+                        type="button"
+                        className="mp-text-btn"
+                        disabled={authBusy}
+                        onClick={handleSignOut}
                       >
-                        {PIECE_SKIN_OPTIONS.map((opt) => (
-                          <option key={opt.id} value={opt.id}>{opt.label}</option>
-                        ))}
-                      </select>
+                        Sign out
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  !inOnlineMatch && (
+                    <div className="mp-auth-bar">
+                      <div className="mp-auth-user">
+                        <span>Guest</span>
+                      </div>
+                      <button
+                        type="button"
+                        id="btn-mp-google-signin"
+                        className="mp-text-btn"
+                        disabled={authBusy || onlineBusy}
+                        onClick={handleSignIn}
+                      >
+                        {authBusy ? 'Signing in…' : 'Sign in with Google'}
+                      </button>
                     </div>
-                  </div>
+                  )
+                )}
 
-                  {renderHostControls()}
+                {onlineError && <div className="mp-feedback error" role="alert">{onlineError}</div>}
+                {onlineNotice && <div className="mp-feedback notice" role="status">{onlineNotice}</div>}
 
-                  <div className="mp-footer" style={{ justifyContent: 'flex-end' }}>
-                    <button
-                      type="button"
-                      id="btn-create-online-room"
-                      className="mp-primary-btn"
-                      disabled={onlineBusy || authBusy}
-                      onClick={handleCreateOnline}
-                    >
-                      {onlineBusy ? 'Creating...' : 'Create Private Room'}
-                    </button>
+                {/* STEP 1: Not in room */}
+                {!inOnlineMatch && (
+                  <>
+                    <div className="mp-field">
+                      <label className="settings-label" htmlFor="mp-display-name">Display Name</label>
+                      <input
+                        id="mp-display-name"
+                        type="text"
+                        className="mp-input mp-input-lg"
+                        maxLength={MAX_DISPLAY_NAME_LENGTH}
+                        placeholder="Guest"
+                        autoComplete="nickname"
+                        value={displayName}
+                        disabled={onlineBusy}
+                        onChange={(e) => handleDisplayNameChange(e.target.value)}
+                      />
+                    </div>
+
+                    <div className="segmented-control mp-subtabs" role="tablist" aria-label="Online room action">
+                      <button
+                        type="button"
+                        role="tab"
+                        id="mp-subtab-create"
+                        aria-selected={onlineSubTab === 'create'}
+                        className={`segmented-btn ${onlineSubTab === 'create' ? 'active' : ''}`}
+                        onClick={() => setOnlineSubTab('create')}
+                      >
+                        Create
+                      </button>
+                      <button
+                        type="button"
+                        role="tab"
+                        id="mp-subtab-join"
+                        aria-selected={onlineSubTab === 'join'}
+                        className={`segmented-btn ${onlineSubTab === 'join' ? 'active' : ''}`}
+                        onClick={() => setOnlineSubTab('join')}
+                      >
+                        Join
+                      </button>
+                    </div>
+
+                    {onlineSubTab === 'create' && (
+                      <div className="mp-step-body">
+                        <div className="mp-field">
+                          <span className="settings-label">Your Side</span>
+                          <div className="mp-side-picker">
+                            <button
+                              type="button"
+                              aria-pressed={hostSide === 'w'}
+                              className={`mp-side-tile ${hostSide === 'w' ? 'active' : ''}`}
+                              onClick={() => setHostSide('w')}
+                            >
+                              <span className="side-glyph white" aria-hidden="true" />
+                              <span>White</span>
+                            </button>
+                            <button
+                              type="button"
+                              aria-pressed={hostSide === 'b'}
+                              className={`mp-side-tile ${hostSide === 'b' ? 'active' : ''}`}
+                              onClick={() => setHostSide('b')}
+                            >
+                              <span className="side-glyph black" aria-hidden="true" />
+                              <span>Black</span>
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mp-field">
+                          <span className="settings-label">Your Piece Skin</span>
+                          <SkinSwatchPicker
+                            id="mp-host-skin"
+                            label="Your piece skin"
+                            options={PIECE_SKIN_OPTIONS}
+                            value={hostSide === 'w' ? whiteSkin : blackSkin}
+                            onChange={(next) => {
+                              if (hostSide === 'w') setWhiteSkin(next as PieceSkin);
+                              else setBlackSkin(next as PieceSkin);
+                            }}
+                            compact
+                          />
+                        </div>
+
+                        <div className="mp-collapsible">
+                          <button
+                            type="button"
+                            className="mp-collapse-trigger"
+                            aria-expanded={createSettingsOpen}
+                            onClick={() => setCreateSettingsOpen((prev) => !prev)}
+                          >
+                            <span>Match Settings</span>
+                            <span className="mp-collapse-caret" aria-hidden="true">
+                              {createSettingsOpen ? '−' : '+'}
+                            </span>
+                          </button>
+                          {createSettingsOpen && (
+                            <div className="mp-collapse-body">{renderHostControls()}</div>
+                          )}
+                        </div>
+
+                        <button
+                          type="button"
+                          id="btn-mp-create-online"
+                          className="mp-primary-btn mp-full-btn"
+                          disabled={onlineBusy}
+                          onClick={handleCreateOnline}
+                        >
+                          {onlineBusy ? 'Creating Room…' : 'Create Private Room'}
+                        </button>
+                      </div>
+                    )}
+
+                    {onlineSubTab === 'join' && (
+                      <div className="mp-step-body">
+                        <div className="mp-field">
+                          <label className="settings-label" htmlFor="mp-join-code">Room Code</label>
+                          <input
+                            id="mp-join-code"
+                            type="text"
+                            className="mp-input mp-code-input"
+                            maxLength={6}
+                            placeholder="XXXXXX"
+                            autoComplete="off"
+                            spellCheck={false}
+                            value={joinCodeInput}
+                            disabled={onlineBusy}
+                            onChange={(e) => setJoinCodeInput(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                          />
+                        </div>
+
+                        <div className="mp-field">
+                          <span className="settings-label">Your Piece Skin</span>
+                          <SkinSwatchPicker
+                            id="mp-joiner-skin"
+                            label="Your piece skin"
+                            options={PIECE_SKIN_OPTIONS}
+                            value={joinerSkin}
+                            onChange={(next) => setJoinerSkin(next as PieceSkin)}
+                            compact
+                          />
+                        </div>
+
+                        <button
+                          type="button"
+                          id="btn-mp-join-online"
+                          className="mp-primary-btn mp-full-btn"
+                          disabled={onlineBusy || !joinCodeValid}
+                          onClick={handleJoinOnline}
+                        >
+                          {onlineBusy ? 'Joining Room…' : 'Join / Reconnect'}
+                        </button>
+                      </div>
+                    )}
+                  </>
+                )}
+
+                {/* STEP 2: Room lobby (in room) */}
+                {inOnlineMatch && onlineRoom && (
+                  <div className="mp-step-body">
+                    <div className="mp-room-card">
+                      <div className="mp-room-code-block">
+                        <div className="mp-eyebrow">Room Code</div>
+                        <div className="mp-room-code-value" id="mp-active-room-code">{onlineRoom.code}</div>
+                      </div>
+                      <div className="mp-copy-row">
+                        <button
+                          type="button"
+                          className="hud-btn mp-copy-btn"
+                          onClick={() => copyText('code', onlineRoom.code, 'Room code copied!')}
+                        >
+                          {copiedField === 'code' ? 'Copied' : 'Copy Code'}
+                        </button>
+                        <button
+                          type="button"
+                          className="hud-btn mp-copy-btn"
+                          onClick={() => copyText('link', inviteUrl, 'Invite link copied!')}
+                        >
+                          {copiedField === 'link' ? 'Copied' : 'Copy Link'}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="mp-seats">
+                      <div className="mp-seat-row">
+                        <span className="side-glyph white" aria-hidden="true" />
+                        <span className="mp-seat-side">White</span>
+                        {onlineRoom.whiteUid ? (
+                          <span className="mp-seat-name">
+                            {onlineRoom.whiteName || 'Player'}
+                            {onlineMyColor === 'w' && <span className="mp-you-tag">(You)</span>}
+                          </span>
+                        ) : (
+                          <span className="mp-seat-waiting">
+                            <span className="mp-waiting-dot" aria-hidden="true" />
+                            Waiting for opponent…
+                          </span>
+                        )}
+                      </div>
+                      <div className="mp-seat-row">
+                        <span className="side-glyph black" aria-hidden="true" />
+                        <span className="mp-seat-side">Black</span>
+                        {onlineRoom.blackUid ? (
+                          <span className="mp-seat-name">
+                            {onlineRoom.blackName || 'Player'}
+                            {onlineMyColor === 'b' && <span className="mp-you-tag">(You)</span>}
+                          </span>
+                        ) : (
+                          <span className="mp-seat-waiting">
+                            <span className="mp-waiting-dot" aria-hidden="true" />
+                            Waiting for opponent…
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mp-status-line" role="status">{onlineStatusText}</div>
+
+                    <div className="mp-field">
+                      <span className="settings-label">Your Piece Skin</span>
+                      <SkinSwatchPicker
+                        id="mp-online-my-skin"
+                        label="Your piece skin"
+                        options={PIECE_SKIN_OPTIONS}
+                        value={onlineMyColor === 'w' ? whiteSkin : blackSkin}
+                        onChange={(next) => handleMyOnlineSkinChange(next as PieceSkin)}
+                        compact
+                      />
+                    </div>
+
+                    {canEditOnlineHostSettings && (
+                      <div className="mp-collapsible">
+                        <button
+                          type="button"
+                          className="mp-collapse-trigger"
+                          aria-expanded={hostSettingsOpen}
+                          onClick={() => setHostSettingsOpen((prev) => !prev)}
+                        >
+                          <span>Host Settings (before first move)</span>
+                          <span className="mp-collapse-caret" aria-hidden="true">
+                            {hostSettingsOpen ? '−' : '+'}
+                          </span>
+                        </button>
+                        {hostSettingsOpen && (
+                          <div className="mp-collapse-body">
+                            {renderHostControls()}
+                            <button
+                              type="button"
+                              className="hud-btn mp-full-btn"
+                              disabled={onlineBusy}
+                              onClick={handleUpdateOnlineHostSettings}
+                            >
+                              Apply Host Settings
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
-                </>
+                )}
+              </div>
+            )}
+          </div>
+
+          {tab === 'online' && inOnlineMatch && onlineRoom && (
+            <div className="mp-sticky-footer">
+              <button type="button" className="hud-btn mp-danger-btn" onClick={handleLeave}>
+                Leave
+              </button>
+              {onlineRoom.status === 'playing' && (
+                <button type="button" className="hud-btn mp-danger-btn" onClick={handleResign}>
+                  Resign
+                </button>
               )}
+              <button
+                type="button"
+                className="mp-primary-btn"
+                disabled={!canRematchOnlineRoom(onlineRoom.status, onlineRoom.whiteUid, onlineRoom.blackUid)}
+                onClick={handleRematch}
+              >
+                Rematch
+              </button>
             </div>
           )}
         </div>
