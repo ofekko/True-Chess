@@ -150,13 +150,15 @@ service cloud.firestore {
                 resource.data.whiteUid == null
                 && request.resource.data.whiteUid == request.auth.uid
                 && request.resource.data.blackUid == resource.data.blackUid
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['whiteUid', 'whiteName', 'whiteSkin', 'status', 'updatedAt'])
+                && request.resource.data.clockRunning == resource.data.hostSettings.timeControl.enabled
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['whiteUid', 'whiteName', 'whiteSkin', 'status', 'clockRunning', 'lastMoveAtMs', 'updatedAt'])
               )
               || (
                 resource.data.blackUid == null
                 && request.resource.data.blackUid == request.auth.uid
                 && request.resource.data.whiteUid == resource.data.whiteUid
-                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blackUid', 'blackName', 'blackSkin', 'status', 'updatedAt'])
+                && request.resource.data.clockRunning == resource.data.hostSettings.timeControl.enabled
+                && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['blackUid', 'blackName', 'blackSkin', 'status', 'clockRunning', 'lastMoveAtMs', 'updatedAt'])
               )
             )
           )
@@ -175,9 +177,10 @@ service cloud.firestore {
             resource.data.hostUid == request.auth.uid
             && resource.data.moveSeq == 0
             && resource.data.endReason == ''
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostSettings', 'whiteClockMs', 'blackClockMs', 'updatedAt'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['hostSettings', 'whiteClockMs', 'blackClockMs', 'clockRunning', 'lastMoveAtMs', 'updatedAt'])
             && request.resource.data.whiteClockMs == request.resource.data.hostSettings.timeControl.whiteSeconds * 1000
             && request.resource.data.blackClockMs == request.resource.data.hostSettings.timeControl.blackSeconds * 1000
+            && request.resource.data.clockRunning == (resource.data.status == 'playing' && request.resource.data.hostSettings.timeControl.enabled)
           )
           // 5. Commit a turn move atomically with a new move document in the current round
           || (
@@ -227,9 +230,10 @@ service cloud.firestore {
               || (request.resource.data.endReason == 'timeout_b' && resource.data.hostSettings.timeControl.enabled == true && request.resource.data.blackClockMs == 0)
             )
           )
-          // 7. Rematch (either seated player once both seats are filled)
+          // 7. Rematch (either seated player once the current game has ended and both seats are filled)
           || (
             isSeatedPlayer(resource.data)
+            && resource.data.status == 'ended'
             && resource.data.whiteUid != null
             && resource.data.blackUid != null
             && request.resource.data.resetCount == resource.data.resetCount + 1
@@ -237,7 +241,7 @@ service cloud.firestore {
             && request.resource.data.turn == 'w'
             && request.resource.data.status == 'playing'
             && request.resource.data.endReason == ''
-            && request.resource.data.clockRunning == false
+            && request.resource.data.clockRunning == resource.data.hostSettings.timeControl.enabled
             && request.resource.data.whiteClockMs == resource.data.hostSettings.timeControl.whiteSeconds * 1000
             && request.resource.data.blackClockMs == resource.data.hostSettings.timeControl.blackSeconds * 1000
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([

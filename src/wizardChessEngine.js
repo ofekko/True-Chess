@@ -1752,9 +1752,13 @@ export function initWizardChess() {
     let appliedMoveSeq = 0;
     let appliedResetCount = 0;
     let onlineBothConnected = false;
+    let onlineRoomStatus = ''; // '' | 'waiting' | 'playing' | 'ended'
     let onlineRoomBridge = null; // { onLocalMove, onResign, onTimeout, onRematch, onLeave }
     let onlineRoomStatusText = '';
     let onlinePendingMoveTimer = null;
+    let onlinePendingLocalMove = null;
+    let lastAuthoritativeOnlineRoom = null;
+    let latestOnlineMoves = [];
 
     // Camera Animation & Telemetry State
     const cameraTelemetry = {
@@ -2276,6 +2280,13 @@ export function initWizardChess() {
       syncAiNegotiationBanner();
     }
 
+    function showHudNotice(message, durationMs = 4200) {
+      aiStalemateState.bannerVariant = 'declined';
+      aiStalemateState.bannerText = message;
+      aiStalemateState.bannerClearAtMs = performance.now() + durationMs;
+      syncAiNegotiationBanner();
+    }
+
     function syncDualClockUI(force = false) {
       const wrapEl = document.getElementById('dual-clock-wrap');
       const whiteEl = document.getElementById('clock-white');
@@ -2308,9 +2319,9 @@ export function initWizardChess() {
       }
     }
 
-    function resetDualClock(config = null) {
+    function resetDualClock(config = null, startRunning = false) {
       const tc = config || (activeMatchHostSettings ? activeMatchHostSettings.timeControl : { enabled: false, whiteSeconds: 600, blackSeconds: 600, incrementSeconds: 0 });
-      dualClock = createDualClockState(tc, Date.now());
+      dualClock = createDualClockState(tc, Date.now(), startRunning);
       lastRenderedWhiteClock = '';
       lastRenderedBlackClock = '';
       syncDualClockUI(true);
@@ -3085,6 +3096,108 @@ export function initWizardChess() {
     // =========================================================================
     // Smooth Attack Camera & Move Execution Choreography
     // =========================================================================
+    function evaluatePostMoveOutcome(fromR, fromC, toR, toC, promoType) {
+      const moving = boardState[fromR]?.[fromC];
+      if (!moving) return { inCheck: false, isCheckmate: false, isStalemate: false, endReason: '' };
+      const target = boardState[toR]?.[toC] ?? null;
+      const isCastle = moving.type === 'king' && fromR === toR && Math.abs(toC - fromC) === 2;
+      const rookFromC = isCastle ? (toC > fromC ? 7 : 0) : -1;
+      const rookToC = isCastle ? (toC > fromC ? 5 : 3) : -1;
+      const rook = isCastle ? boardState[fromR]?.[rookFromC] ?? null : null;
+
+      const origPieceR = moving.r;
+      const origPieceC = moving.c;
+      const origPieceType = moving.type;
+      const origPieceHasMoved = moving.hasMoved;
+      const origRookR = rook ? rook.r : 0;
+      const origRookC = rook ? rook.c : 0;
+      const origRookHasMoved = rook ? rook.hasMoved : false;
+
+      try {
+        boardState[fromR][fromC] = null;
+        boardState[toR][toC] = moving;
+        moving.r = toR;
+        moving.c = toC;
+        moving.hasMoved = true;
+        if (promoType && moving.type === 'pawn' && (toR === 0 || toR === 7)) {
+          moving.type = promoType;
+        }
+        if (rook) {
+          boardState[fromR][rookFromC] = null;
+          boardState[fromR][rookToC] = rook;
+          rook.r = fromR;
+          rook.c = rookToC;
+          rook.hasMoved = true;
+        }
+        const nextTurn = moving.color === 'w' ? 'b' : 'w';
+        const inCheck = isKingInCheck(nextTurn, boardState);
+        const legalCount = getAllLegalMoves(nextTurn).length;
+        const isCheckmate = inCheck && legalCount === 0;
+        const isStalemate = !inCheck && legalCount === 0;
+        const endReason = isCheckmate
+          ? (moving.color === 'w' ? 'checkmate_w' : 'checkmate_b')
+          : isStalemate
+            ? 'stalemate'
+            : '';
+        return { inCheck, isCheckmate, isStalemate, endReason };
+      } finally {
+        boardState[fromR][fromC] = moving;
+        boardState[toR][toC] = target;
+        moving.r = origPieceR;
+        moving.c = origPieceC;
+        moving.type = origPieceType;
+        moving.hasMoved = origPieceHasMoved;
+        if (rook) {
+          boardState[fromR][rookFromC] = rook;
+          boardState[fromR][rookToC] = null;
+          rook.r = origRookR;
+          rook.c = origRookC;
+          rook.hasMoved = origRookHasMoved;
+        }
+      }
+    }
+
+    function rollbackFailedOnlineMove(pending, err) {
+      if (!pending || pending.cancelled) return;
+      if (gameMode !== 'multi' || appliedResetCount !== pending.round) return;
+      if (onlinePendingLocalMove === pending) {
+        onlinePendingLocalMove = null;
+      }
+      pending.cancelled = true;
+      pending.failed = true;
+      if (pending.checkSfxTimer) {
+        clearTimeout(pending.checkSfxTimer);
+        pending.checkSfxTimer = null;
+      }
+      if (pending.pieceMesh) {
+        worldFx.endMove(pending.pieceMesh, pending.color);
+      }
+      worldFx.setHover(null);
+      activeForwardMoveMeta = null;
+      moveHistory.length = Math.min(moveHistory.length, pending.preMoveHistoryLen);
+      appliedMoveSeq = pending.preAppliedMoveSeq;
+      gameEndReason = pending.preGameEndReason;
+      restoreBoardSnapshot(pending.preSnapshot);
+      if (
+        lastAuthoritativeOnlineRoom &&
+        lastAuthoritativeOnlineRoom.code === roomCode &&
+        (lastAuthoritativeOnlineRoom.resetCount || 0) === appliedResetCount
+      ) {
+        applyOnlineRoomDoc(lastAuthoritativeOnlineRoom);
+      } else if (pending.preDualClock) {
+        dualClock = pending.preDualClock.enabled && pending.preDualClock.running
+          ? tickDualClock(pending.preDualClock, Date.now(), false)
+          : { ...pending.preDualClock, lastTickMs: Date.now() };
+        syncDualClockUI(true);
+      }
+      updateTurnUI();
+      const reason = err instanceof Error && err.message ? err.message : 'Could not sync move.';
+      showHudNotice(`Move failed: ${reason} Board restored.`);
+      if (latestOnlineMoves.length > 0) {
+        applyOnlineMoves(latestOnlineMoves);
+      }
+    }
+
     function executeChessMove(fromR, fromC, toR, toC, options = {}) {
       const piece = boardState[fromR]?.[fromC];
       if (!piece || isAnimatingMove || gameOver) return false;
@@ -3208,16 +3321,74 @@ export function initWizardChess() {
       worldFx.setHover(null);
       if (piece.mesh) worldFx.beginMove(piece.mesh, piece.color);
 
-      // Legacy static/API fallback only when no Firestore bridge is attached
-      if (gameMode === 'multi' && roomCode && !options.fromRemote && !onlineRoomBridge) {
+      const promoVal = preWasPromoted
+        ? (['queen', 'rook', 'bishop', 'knight'].includes(options.promotion) ? options.promotion : 'queen')
+        : null;
+      const isLocalOnlineMove = gameMode === 'multi' && Boolean(roomCode) && Boolean(onlineRoomBridge) && !options.fromRemote;
+      let onlineMoveToken = null;
+      let clockCompletedAtMoveStart = false;
+
+      if (isLocalOnlineMove) {
+        const postOutcome = evaluatePostMoveOutcome(fromR, fromC, toR, toC, promoVal);
+        const preDualClock = { ...dualClock };
+        const preAppliedMoveSeq = appliedMoveSeq;
+        const preMoveHistoryLen = Math.max(0, moveHistory.length - 1);
+        const preGameEndReason = gameEndReason;
+        if (dualClock.enabled) {
+          dualClock = completeMoveOnClock(dualClock, piece.color, Date.now(), Boolean(postOutcome.endReason));
+          syncDualClockUI(true);
+          clockCompletedAtMoveStart = true;
+        }
+        const nextSeq = appliedMoveSeq + 1;
+        appliedMoveSeq = nextSeq;
+        onlineMoveToken = {
+          seq: nextSeq,
+          round: appliedResetCount,
+          color: piece.color,
+          pieceMesh: piece.mesh,
+          preSnapshot: historyEntry.snapshot,
+          preDualClock,
+          preAppliedMoveSeq,
+          preMoveHistoryLen,
+          preGameEndReason,
+          cancelled: false,
+          settled: false,
+          failed: false,
+          checkSfxTimer: null,
+        };
+        onlinePendingLocalMove = onlineMoveToken;
+        Promise.resolve(
+          onlineRoomBridge.onLocalMove?.({
+            round: onlineMoveToken.round,
+            expectedSeq: nextSeq,
+            color: piece.color,
+            from: { r: fromR, c: fromC },
+            to: { r: toR, c: toC },
+            promotion: promoVal,
+            whiteClockMs: dualClock.whiteMs,
+            blackClockMs: dualClock.blackMs,
+            clockRunning: dualClock.running,
+            endReason: postOutcome.endReason,
+          })
+        ).then(
+          () => {
+            onlineMoveToken.settled = true;
+            if (onlinePendingLocalMove === onlineMoveToken) {
+              onlinePendingLocalMove = null;
+            }
+          },
+          (err) => {
+            rollbackFailedOnlineMove(onlineMoveToken, err);
+          }
+        );
+      } else if (gameMode === 'multi' && roomCode && !options.fromRemote && !onlineRoomBridge) {
+        // Legacy static/API fallback only when no Firestore bridge is attached
         sendMultiplayerMove({
           playerToken,
           color: piece.color,
           from: { r: fromR, c: fromC },
           to: { r: toR, c: toC },
-          promotion: preWasPromoted
-            ? (['queen', 'rook', 'bishop', 'knight'].includes(options.promotion) ? options.promotion : 'queen')
-            : null
+          promotion: promoVal
         });
       }
 
@@ -3652,6 +3823,7 @@ export function initWizardChess() {
       let promotionSfxPlayed = false;
 
       function finishMove() {
+        if (onlineMoveToken?.cancelled) return;
         if (piece.mesh) worldFx.endMove(piece.mesh, piece.color);
         strikeLeanBaseQuat = null;
         piece.motionExternal = null;
@@ -3731,46 +3903,29 @@ export function initWizardChess() {
         historyEntry.completed = true;
         const postLegalCount = getAllLegalMoves(currentTurn).length;
         const isStalemateAfterMove = !inCheckAfterMove && postLegalCount === 0;
-        if (gameMode !== 'single' && dualClock.enabled) {
+        if (gameMode === 'local' && dualClock.enabled && !clockCompletedAtMoveStart) {
           dualClock = completeMoveOnClock(dualClock, piece.color, Date.now(), isMateAfterMove || isStalemateAfterMove);
           syncDualClockUI(true);
-        }
-        if (gameMode === 'multi' && roomCode && onlineRoomBridge && !options.fromRemote) {
-          const nextSeq = appliedMoveSeq + 1;
-          appliedMoveSeq = nextSeq;
-          const postEndReason = isMateAfterMove
-            ? (piece.color === 'w' ? 'checkmate_w' : 'checkmate_b')
-            : isStalemateAfterMove
-              ? 'stalemate'
-              : '';
-          const promoVal = preWasPromoted
-            ? (['queen', 'rook', 'bishop', 'knight'].includes(options.promotion) ? options.promotion : 'queen')
-            : null;
-          void onlineRoomBridge.onLocalMove?.({
-            round: appliedResetCount,
-            expectedSeq: nextSeq,
-            color: piece.color,
-            from: { r: fromR, c: fromC },
-            to: { r: toR, c: toC },
-            promotion: promoVal,
-            whiteClockMs: dualClock.whiteMs,
-            blackClockMs: dualClock.blackMs,
-            clockRunning: dualClock.running,
-            endReason: postEndReason,
-          }).catch(() => {
-            // Roll back local appliedMoveSeq on rejection so Firestore snapshot resyncs cleanly
-            appliedMoveSeq = Math.max(0, nextSeq - 1);
-          });
         }
         // Check / checkmate stingers, layered over the move sounds. Mate replaces check (no double hit).
         // Staggered after a promotion sound so the two don't stack on the same instant.
         if (inCheckAfterMove) {
-          const playCheckSfx = () =>
-            isMateAfterMove ? moveSfxPlayer.playCheckmate({ volume: 0.8 }) : moveSfxPlayer.playCheck({ volume: 0.7 });
-          if (promotionSfxPlayed) setTimeout(playCheckSfx, 200);
-          else playCheckSfx();
+          const playCheckSfx = () => {
+            if (onlineMoveToken?.cancelled) return;
+            if (isMateAfterMove) moveSfxPlayer.playCheckmate({ volume: 0.8 });
+            else moveSfxPlayer.playCheck({ volume: 0.7 });
+          };
+          if (promotionSfxPlayed) {
+            const timerId = setTimeout(playCheckSfx, 200);
+            if (onlineMoveToken) onlineMoveToken.checkSfxTimer = timerId;
+          } else {
+            playCheckSfx();
+          }
         }
         updateTurnUI();
+        if (gameMode === 'multi' && latestOnlineMoves.length > 0) {
+          applyOnlineMoves(latestOnlineMoves);
+        }
         if (gameMode === 'local' && localAutoFlipCamera && !isMateAfterMove && !gameOver) {
           playerCamSide = currentTurn;
           setActiveCamButton('btn-cam-player');
@@ -3813,6 +3968,7 @@ export function initWizardChess() {
       }
 
       function stepMoveFrame(dt) {
+        if (onlineMoveToken?.cancelled) return true;
         rawElapsed += dt;
         lastStepDt = dt;
         if (isCapture && fractureHandle && !shatterTriggered) {
@@ -6073,7 +6229,7 @@ export function initWizardChess() {
       }
       if (btnResign) {
         btnResign.style.display = isMulti ? 'inline-flex' : 'none';
-        btnResign.disabled = gameOver;
+        btnResign.disabled = gameOver || (gameMode === 'multi' && !onlineBothConnected);
       }
       if (btnRematch) {
         btnRematch.style.display = isMulti && gameOver ? 'inline-flex' : 'none';
@@ -6189,7 +6345,10 @@ export function initWizardChess() {
     let particleHold = null; // { x, y, startMs, piece, started }
     const particleHover = { pending: false, x: 0, y: 0, lastPickMs: 0 };
     function boardInteractionAllowed() {
-      if (gameMode === 'multi' && !onlineBothConnected) {
+      if (
+        gameMode === 'multi' &&
+        (!onlineBothConnected || (onlinePendingLocalMove && !onlinePendingLocalMove.settled && !onlinePendingLocalMove.cancelled))
+      ) {
         return false;
       }
       return canHumanInteractWithBoard({
@@ -6341,19 +6500,7 @@ export function initWizardChess() {
       const moveDist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
       if (moveDist > 6) return;
 
-      const canInteract = canHumanInteractWithBoard({
-        isAnimatingMove,
-        duelCameraActive,
-        hasActiveCamTransition: Boolean(activeCamTransition),
-        gameOver,
-        gameMode,
-        aiSelfPlay,
-        currentTurn,
-        playerColor,
-        scriptedGameActive,
-        aiPending: aiTimer !== null || aiThinking
-      });
-      if (!canInteract) return;
+      if (!boardInteractionAllowed()) return;
 
       const rect = renderer.domElement.getBoundingClientRect();
       pointer.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
@@ -6629,6 +6776,10 @@ export function initWizardChess() {
       localAutoFlipCamera = false;
       appliedMoveSeq = 0;
       appliedResetCount = room.resetCount || 0;
+      onlinePendingLocalMove = null;
+      lastAuthoritativeOnlineRoom = room;
+      latestOnlineMoves = [];
+      onlineRoomStatus = room.status || '';
       onlineBothConnected = Boolean(room.whiteUid && room.blackUid && room.status !== 'waiting');
       activeMatchHostSettings = normalizeHostSettings(room.hostSettings);
       syncParticleMode();
@@ -6645,6 +6796,8 @@ export function initWizardChess() {
     function applyOnlineRoomDoc(room) {
       if (!room || gameMode !== 'multi' || room.code !== roomCode) return;
 
+      lastAuthoritativeOnlineRoom = room;
+      onlineRoomStatus = room.status || '';
       onlineBothConnected = Boolean(room.whiteUid && room.blackUid && room.status !== 'waiting');
       onlineRoomStatusText = onlineBothConnected ? '2/2 Connected' : 'Waiting for opponent';
 
@@ -6652,6 +6805,8 @@ export function initWizardChess() {
       if ((room.resetCount || 0) > appliedResetCount) {
         appliedResetCount = room.resetCount || 0;
         appliedMoveSeq = 0;
+        onlinePendingLocalMove = null;
+        latestOnlineMoves = [];
         if (onlinePendingMoveTimer) {
           clearTimeout(onlinePendingMoveTimer);
           onlinePendingMoveTimer = null;
@@ -6678,42 +6833,75 @@ export function initWizardChess() {
         void setSidePieceSkin('b', room.blackSkin);
       }
 
-      // Sync authoritative dual clock
-      if (activeMatchHostSettings?.timeControl?.enabled) {
-        const nowMs = Date.now();
-        const elapsed = room.clockRunning && room.status === 'playing'
-          ? Math.max(0, nowMs - (room.lastMoveAtMs || nowMs))
-          : 0;
-        const wMs = room.turn === 'w' ? Math.max(0, (room.whiteClockMs ?? 0) - elapsed) : (room.whiteClockMs ?? 0);
-        const bMs = room.turn === 'b' ? Math.max(0, (room.blackClockMs ?? 0) - elapsed) : (room.blackClockMs ?? 0);
-        dualClock = {
-          enabled: true,
-          whiteMs: wMs,
-          blackMs: bMs,
-          incrementMs: (activeMatchHostSettings.timeControl.incrementSeconds || 0) * 1000,
-          running: Boolean(room.clockRunning && room.status === 'playing'),
-          activeColor: room.turn === 'b' ? 'b' : 'w',
-          flaggedColor: room.endReason === 'timeout_w' ? 'w' : room.endReason === 'timeout_b' ? 'b' : null,
-          lastTickMs: nowMs,
-        };
-        syncDualClockUI(true);
+      // Reconcile pending local move echo
+      if (
+        onlinePendingLocalMove &&
+        (room.resetCount || 0) === onlinePendingLocalMove.round &&
+        (room.moveSeq || 0) >= onlinePendingLocalMove.seq
+      ) {
+        onlinePendingLocalMove.settled = true;
+        onlinePendingLocalMove = null;
+      }
+      const hasUnconfirmedLocalMove = Boolean(
+        onlinePendingLocalMove &&
+        !onlinePendingLocalMove.settled &&
+        !onlinePendingLocalMove.cancelled &&
+        (room.resetCount || 0) === onlinePendingLocalMove.round &&
+        (room.moveSeq || 0) < onlinePendingLocalMove.seq
+      );
+
+      // Sync authoritative dual clock (skip clobbering while a newer local optimistic move is still in flight)
+      if (!hasUnconfirmedLocalMove) {
+        if (activeMatchHostSettings?.timeControl?.enabled) {
+          const nowMs = Date.now();
+          const elapsed = room.clockRunning && room.status === 'playing'
+            ? Math.max(0, nowMs - (room.lastMoveAtMs || nowMs))
+            : 0;
+          const wMs = room.turn === 'w' ? Math.max(0, (room.whiteClockMs ?? 0) - elapsed) : (room.whiteClockMs ?? 0);
+          const bMs = room.turn === 'b' ? Math.max(0, (room.blackClockMs ?? 0) - elapsed) : (room.blackClockMs ?? 0);
+          dualClock = {
+            enabled: true,
+            whiteMs: wMs,
+            blackMs: bMs,
+            incrementMs: (activeMatchHostSettings.timeControl.incrementSeconds || 0) * 1000,
+            running: Boolean(room.clockRunning && room.status === 'playing'),
+            activeColor: room.turn === 'b' ? 'b' : 'w',
+            flaggedColor: room.endReason === 'timeout_w' ? 'w' : room.endReason === 'timeout_b' ? 'b' : null,
+            lastTickMs: nowMs,
+          };
+          syncDualClockUI(true);
+        } else {
+          dualClock = createDualClockState(
+            activeMatchHostSettings?.timeControl || { enabled: false, whiteSeconds: 600, blackSeconds: 600, incrementSeconds: 0 },
+            Date.now(),
+            false
+          );
+          syncDualClockUI(true);
+        }
       }
 
-      // Apply authoritative end state (resign / timeout / stalemate)
+      // Apply authoritative end state (resign / timeout immediately; let in-flight mate/stalemate animations finish naturally)
       if (room.endReason && !gameOver) {
-        gameEndReason = room.endReason;
-        gameOver = true;
-        dualClock = { ...dualClock, running: false };
-        clearSquareHighlights();
-        syncKingCheckRing();
-        if (room.endReason === 'resign_w' || room.endReason === 'resign_b') {
-          const def = room.endReason === 'resign_w' ? 'w' : 'b';
-          const win = def === 'w' ? 'b' : 'w';
-          showMatchEndBanner(win, def, 'Resignation', `${def === 'w' ? 'White' : 'Black'} Resigned • ${win === 'w' ? 'White' : 'Black'} Wins`);
-        } else if (room.endReason === 'timeout_w' || room.endReason === 'timeout_b') {
-          const def = room.endReason === 'timeout_w' ? 'w' : 'b';
-          const win = def === 'w' ? 'b' : 'w';
-          showMatchEndBanner(win, def, 'Time Expired', `${win === 'w' ? 'White' : 'Black'} Wins on Time`);
+        const isImmediateEnd =
+          room.endReason === 'resign_w' ||
+          room.endReason === 'resign_b' ||
+          room.endReason === 'timeout_w' ||
+          room.endReason === 'timeout_b';
+        if (isImmediateEnd || !isAnimatingMove) {
+          gameEndReason = room.endReason;
+          gameOver = true;
+          dualClock = { ...dualClock, running: false };
+          clearSquareHighlights();
+          syncKingCheckRing();
+          if (room.endReason === 'resign_w' || room.endReason === 'resign_b') {
+            const def = room.endReason === 'resign_w' ? 'w' : 'b';
+            const win = def === 'w' ? 'b' : 'w';
+            showMatchEndBanner(win, def, 'Resignation', `${def === 'w' ? 'White' : 'Black'} Resigned • ${win === 'w' ? 'White' : 'Black'} Wins`);
+          } else if (room.endReason === 'timeout_w' || room.endReason === 'timeout_b') {
+            const def = room.endReason === 'timeout_w' ? 'w' : 'b';
+            const win = def === 'w' ? 'b' : 'w';
+            showMatchEndBanner(win, def, 'Time Expired', `${win === 'w' ? 'White' : 'Black'} Wins on Time`);
+          }
         }
       }
 
@@ -6722,6 +6910,7 @@ export function initWizardChess() {
 
     function applyOnlineMoves(moves) {
       if (!Array.isArray(moves) || gameMode !== 'multi') return;
+      latestOnlineMoves = moves;
       if (onlinePendingMoveTimer) {
         clearTimeout(onlinePendingMoveTimer);
         onlinePendingMoveTimer = null;
@@ -6796,7 +6985,11 @@ export function initWizardChess() {
 
       onlineRoomBridge = null;
       onlineBothConnected = false;
+      onlineRoomStatus = '';
       onlineRoomStatusText = '';
+      onlinePendingLocalMove = null;
+      lastAuthoritativeOnlineRoom = null;
+      latestOnlineMoves = [];
       gameMode = 'local';
       roomCode = null;
       playerColor = 'w';
@@ -6818,7 +7011,11 @@ export function initWizardChess() {
       }
       onlineRoomBridge = null;
       onlineBothConnected = false;
+      onlineRoomStatus = '';
       onlineRoomStatusText = '';
+      onlinePendingLocalMove = null;
+      lastAuthoritativeOnlineRoom = null;
+      latestOnlineMoves = [];
       activeMatchHostSettings = null;
       localAutoFlipCamera = false;
       gameMode = 'single';
@@ -6862,9 +7059,19 @@ export function initWizardChess() {
     }
 
     function rematchCurrentGame() {
-      if (gameMode === 'multi' && onlineRoomBridge?.onRematch) {
-        void onlineRoomBridge.onRematch();
-        return true;
+      if (gameMode === 'multi') {
+        if (!onlineBothConnected || onlineRoomStatus === 'waiting') {
+          showHudNotice('Waiting for your opponent to join before starting a rematch.');
+          return false;
+        }
+        if (onlineRoomStatus !== 'ended' && !gameOver) {
+          showHudNotice('Finish or resign the current game before starting a rematch.');
+          return false;
+        }
+        if (onlineRoomBridge?.onRematch) {
+          void onlineRoomBridge.onRematch();
+          return true;
+        }
       }
       resetChessBoard(true, false);
       return true;
