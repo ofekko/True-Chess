@@ -5,8 +5,11 @@ import { clone as cloneSkeleton } from 'three/examples/jsm/utils/SkeletonUtils.j
 import {
   boardToFen,
   computeHalfmoveClock,
+  fenPositionKey,
   normalizeDifficultyId,
+  toWhitePerspective,
 } from './chess/stockfishProtocol';
+import { deriveCaptured } from './chess/hudCaptured';
 import {
   canHumanInteractWithBoard,
   getAiMoveScheduleDelayMs,
@@ -1733,6 +1736,189 @@ export function initWizardChess() {
         updateTurnUI();
       }
     });
+
+    // Live Stockfish evaluation history (White perspective, single-player only)
+    let evalHistory = [];
+    let evalAnalysisEpoch = 0;
+    let evalAnalysisTimer = null;
+
+    function getCompletedPlyCount() {
+      let count = 0;
+      for (const entry of moveHistory) {
+        if (entry && entry.completed !== false) count += 1;
+      }
+      return count;
+    }
+
+    function getCurrentPositionFen() {
+      const ply = getCompletedPlyCount();
+      return boardToFen(
+        boardState,
+        currentTurn,
+        computeHalfmoveClock(moveHistory),
+        Math.floor(ply / 2) + 1
+      );
+    }
+
+    function cancelPendingEvalAnalysis(cancelWorker = false) {
+      evalAnalysisEpoch += 1;
+      if (evalAnalysisTimer) {
+        clearTimeout(evalAnalysisTimer);
+        evalAnalysisTimer = null;
+      }
+      if (cancelWorker && !aiThinking) {
+        stockfishClient.cancelPendingSearch();
+      }
+    }
+
+    function clearEvalHistory() {
+      cancelPendingEvalAnalysis(false);
+      evalHistory = [];
+    }
+
+    function truncateEvalHistoryToPly(maxPly) {
+      cancelPendingEvalAnalysis(true);
+      evalHistory = evalHistory.filter((sample) => sample.ply <= maxPly);
+    }
+
+    function emitEvalState() {
+      if (!boardInitialized) return;
+      const ply = getCompletedPlyCount();
+      const positionFen = getCurrentPositionFen();
+      const key = fenPositionKey(positionFen);
+
+      if (gameMode !== 'single') {
+        window.dispatchEvent(
+          new CustomEvent('wizard-chess-eval', {
+            detail: { current: null, history: [], positionFen, ply },
+          })
+        );
+        return;
+      }
+
+      let current = null;
+      for (let i = evalHistory.length - 1; i >= 0; i--) {
+        if (fenPositionKey(evalHistory[i].fen) === key) {
+          current = evalHistory[i];
+          break;
+        }
+      }
+
+      const history = evalHistory.map((sample) => ({
+        ply: sample.ply,
+        whiteCp: sample.whiteCp,
+        mate: sample.mate,
+      }));
+
+      window.dispatchEvent(
+        new CustomEvent('wizard-chess-eval', {
+          detail: { current, history, positionFen, ply },
+        })
+      );
+    }
+
+    function recordEvalSample({ ply, fen, stm, scoreCp, mateIn, depth, source }) {
+      if (gameMode !== 'single') return;
+      const hasCp = typeof scoreCp === 'number' && Number.isFinite(scoreCp);
+      const hasMate = typeof mateIn === 'number' && Number.isFinite(mateIn);
+      if (!hasCp && !hasMate) return;
+
+      const whiteCp = hasCp ? toWhitePerspective(scoreCp, stm) : null;
+      const mate = hasMate ? toWhitePerspective(mateIn, stm) : null;
+      const sample = {
+        ply,
+        fen,
+        whiteCp,
+        mate,
+        depth: typeof depth === 'number' ? depth : 0,
+        bound: false,
+        source,
+      };
+      const key = fenPositionKey(fen);
+      const existingIdx = evalHistory.findIndex(
+        (item) => item.ply === ply && fenPositionKey(item.fen) === key
+      );
+      if (existingIdx >= 0) {
+        evalHistory[existingIdx] = sample;
+      } else {
+        evalHistory.push(sample);
+      }
+      emitEvalState();
+    }
+
+    function scheduleHumanTurnAnalysis() {
+      if (
+        !boardInitialized ||
+        gameMode !== 'single' ||
+        aiSelfPlay ||
+        gameOver ||
+        isAnimatingMove ||
+        aiThinking ||
+        preMoveHighlightTask ||
+        scriptedGameActive ||
+        currentTurn !== playerColor
+      ) {
+        return;
+      }
+
+      const ply = getCompletedPlyCount();
+      const fen = getCurrentPositionFen();
+      const fenKey = fenPositionKey(fen);
+      if (evalHistory.some((item) => fenPositionKey(item.fen) === fenKey)) {
+        return;
+      }
+
+      if (evalAnalysisTimer) {
+        clearTimeout(evalAnalysisTimer);
+        evalAnalysisTimer = null;
+      }
+
+      const token = ++evalAnalysisEpoch;
+      evalAnalysisTimer = setTimeout(async () => {
+        evalAnalysisTimer = null;
+        if (
+          token !== evalAnalysisEpoch ||
+          gameMode !== 'single' ||
+          aiSelfPlay ||
+          gameOver ||
+          isAnimatingMove ||
+          aiThinking ||
+          currentTurn !== playerColor
+        ) {
+          return;
+        }
+        let result = null;
+        try {
+          result = await stockfishClient.analyzePosition(fen, {
+            depth: 10,
+            movetimeMs: 400,
+            timeoutMs: 1500,
+          });
+        } catch {
+          result = null;
+        }
+        if (
+          !result ||
+          token !== evalAnalysisEpoch ||
+          gameMode !== 'single' ||
+          aiSelfPlay ||
+          isAnimatingMove ||
+          aiThinking ||
+          fenPositionKey(getCurrentPositionFen()) !== fenKey
+        ) {
+          return;
+        }
+        recordEvalSample({
+          ply,
+          fen: result.fen,
+          stm: result.stm,
+          scoreCp: result.exactScoreCp,
+          mateIn: result.exactMateIn,
+          depth: result.depth,
+          source: 'analysis',
+        });
+      }, 80);
+    }
     const moveSfxPlayer = new MoveSfxPlayer();
     void moveSfxPlayer.preload();
     const unlockMoveSfx = () => moveSfxPlayer.unlock();
@@ -2514,6 +2700,7 @@ export function initWizardChess() {
       aiSearchEpoch += 1;
       aiThinking = false;
       lastAiDepth = null;
+      clearEvalHistory();
       stockfishClient.newGame();
       clearAiStalemateNegotiation();
       activeForwardMoveMeta = null;
@@ -3224,6 +3411,7 @@ export function initWizardChess() {
         clearTimeout(aiTimer);
         aiTimer = null;
       }
+      cancelPendingEvalAnalysis(false);
       aiSearchEpoch += 1;
       aiThinking = false;
       stockfishClient.cancelPendingSearch();
@@ -4440,13 +4628,15 @@ export function initWizardChess() {
     async function triggerAIMoveNow() {
       if (gameMode !== 'single') return false;
       if (isAnimatingMove || gameOver || aiThinking) return false;
+      cancelPendingEvalAnalysis(false);
       const epoch = ++aiSearchEpoch;
       const turnAtStart = currentTurn;
+      const plyAtStart = getCompletedPlyCount();
       const fen = boardToFen(
         boardState,
         turnAtStart,
         computeHalfmoveClock(moveHistory),
-        Math.floor(moveHistory.length / 2) + 1
+        Math.floor(plyAtStart / 2) + 1
       );
 
       // The AI playing this turn uses its own colour's level for both its search and its draw judgement
@@ -4472,6 +4662,17 @@ export function initWizardChess() {
       aiThinking = false;
 
       if (sfResult && sfResult.move) {
+        if (typeof sfResult.exactScoreCp === 'number' || typeof sfResult.exactMateIn === 'number') {
+          recordEvalSample({
+            ply: plyAtStart,
+            fen: sfResult.fen || fen,
+            stm: sfResult.stm || turnAtStart,
+            scoreCp: sfResult.exactScoreCp ?? null,
+            mateIn: sfResult.exactMateIn ?? null,
+            depth: sfResult.exactDepth ?? sfResult.depth ?? 0,
+            source: 'ai-move',
+          });
+        }
         const evalCp = typeof sfResult.scoreCp === 'number' ? sfResult.scoreCp : undefined;
         const mateIn = typeof sfResult.mateIn === 'number' ? sfResult.mateIn : undefined;
         const boardSummary = analyzeBoardMaterialForStalemate(boardState);
@@ -5031,6 +5232,7 @@ export function initWizardChess() {
       }
 
       const lastEntry = moveHistory.pop();
+      truncateEvalHistoryToPly(getCompletedPlyCount());
       restoreBoardSnapshot(lastEntry.snapshot);
       return true;
     }
@@ -5170,6 +5372,7 @@ export function initWizardChess() {
             startReversePlyAnimation(entries, plyIndex + 1);
           } else {
             isAnimatingMove = false;
+            truncateEvalHistoryToPly(getCompletedPlyCount());
             updateTurnUI();
           }
         }
@@ -5313,6 +5516,7 @@ export function initWizardChess() {
             startReversePlyAnimation(chainedPlayerEntries, 0);
           } else {
             isAnimatingMove = false;
+            truncateEvalHistoryToPly(getCompletedPlyCount());
             updateTurnUI();
           }
         }
@@ -5609,7 +5813,7 @@ export function initWizardChess() {
       const winnerName = winnerColor === 'w' ? 'White' : 'Black';
       const defeatedName = defeatedColor === 'w' ? 'White' : 'Black';
 
-      if (crownEl) crownEl.textContent = winnerColor === 'w' ? '♔' : '♚';
+      if (crownEl) crownEl.dataset.winner = winnerColor === 'w' ? 'w' : 'b';
       if (titleEl) titleEl.textContent = titleText || 'Checkmate';
       if (subEl) {
         subEl.textContent = customSubtitle || `${winnerName} Triumphs • ${defeatedName} Defeated`;
@@ -6268,6 +6472,13 @@ export function initWizardChess() {
       syncDualClockUI(false);
       updateMoveHistoryLogUI();
       if (typeof updateScriptBarUI === 'function') updateScriptBarUI();
+      window.dispatchEvent(
+        new CustomEvent('wizard-chess-captured', {
+          detail: deriveCaptured(moveHistory),
+        })
+      );
+      emitEvalState();
+      scheduleHumanTurnAnalysis();
       emitModeChange();
     }
 
@@ -7623,6 +7834,7 @@ export function initWizardChess() {
         }
         aiSearchEpoch += 1;
         aiThinking = false;
+        clearEvalHistory();
         stockfishClient.cancelPendingSearch();
         clearAiStalemateNegotiation();
         activeForwardMoveMeta = null;

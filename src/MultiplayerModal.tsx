@@ -43,6 +43,7 @@ import {
 } from './firebase/onlineRooms';
 import { uiParticles } from './particles/uiOverlay';
 import SkinSwatchPicker from './SkinSwatchPicker';
+import { OrnateFrame } from './components/OrnateAssets';
 
 interface MultiplayerSnapshot {
   gameMode: 'single' | 'local' | 'multi';
@@ -772,13 +773,14 @@ export default function MultiplayerModal({
     >
       <div className="mp-modal-elev">
         <div
-          className="mp-modal engraved-panel"
+          className="mp-modal engraved-panel ornate"
           id="mp-modal"
           ref={modalRef}
           role="dialog"
           aria-modal="true"
           aria-labelledby="mp-modal-title"
         >
+          <OrnateFrame />
           <div className="mp-sheet-handle" aria-hidden="true" />
 
           <div className="mp-header">

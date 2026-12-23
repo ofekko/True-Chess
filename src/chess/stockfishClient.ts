@@ -1,9 +1,13 @@
 import {
+  buildAnalysisCommands,
   buildSearchCommands,
   DifficultyId,
   normalizeDifficultyId,
+  ParsedInfoScore,
   ParsedUciMove,
+  parseInfoScore,
   parseUciMove,
+  PieceColor,
 } from './stockfishProtocol';
 
 export type StockfishStatus =
@@ -17,22 +21,55 @@ export interface StockfishSearchResult {
   uci: string;
   move: ParsedUciMove;
   engine: 'stockfish-19-lite';
+  fen: string;
+  stm: PieceColor;
   depth?: number;
   scoreCp?: number;
   mateIn?: number;
+  exactScoreCp?: number;
+  exactMateIn?: number;
+  exactDepth?: number;
+}
+
+export interface StockfishAnalysisResult {
+  fen: string;
+  stm: PieceColor;
+  depth: number;
+  exactScoreCp: number | null;
+  exactMateIn: number | null;
+}
+
+export interface AnalyzePositionOptions {
+  depth?: number;
+  movetimeMs?: number;
+  timeoutMs?: number;
+  onInfo?: (info: ParsedInfoScore, searchId: number) => void;
 }
 
 interface PendingSearch {
   id: number;
+  kind: 'move' | 'analysis';
+  fen: string;
+  stm: PieceColor;
   cancelled: boolean;
-  resolve: (result: StockfishSearchResult | null) => void;
+  resolveMove?: (result: StockfishSearchResult | null) => void;
+  resolveAnalysis?: (result: StockfishAnalysisResult | null) => void;
+  onInfo?: (info: ParsedInfoScore, searchId: number) => void;
   timer: ReturnType<typeof setTimeout>;
   lastDepth?: number;
   lastScoreCp?: number;
   lastMateIn?: number;
+  exactDepth?: number;
+  exactScoreCp?: number;
+  exactMateIn?: number;
 }
 
 const WORKER_SCRIPT_PATH = 'assets/stockfish/stockfish-19-lite-single.js';
+
+function extractStmFromFen(fen: string): PieceColor {
+  const parts = fen.trim().split(/\s+/);
+  return parts[1] === 'b' ? 'b' : 'w';
+}
 
 export class StockfishClient {
   private worker: Worker | null = null;
@@ -129,6 +166,14 @@ export class StockfishClient {
     return this.initPromise;
   }
 
+  private resolveCancelled(search: PendingSearch) {
+    if (search.kind === 'move') {
+      search.resolveMove?.(null);
+    } else {
+      search.resolveAnalysis?.(null);
+    }
+  }
+
   private handleEngineLine(line: string, finishInit?: (ok: boolean) => void) {
     if (line === 'uciok') {
       this.awaitingUciOk = false;
@@ -149,19 +194,34 @@ export class StockfishClient {
     }
 
     if (line.startsWith('info ') && this.activeSearch && !this.activeSearch.cancelled) {
-      const depthMatch = /\bdepth\s+(\d+)/.exec(line);
-      if (depthMatch) {
-        this.activeSearch.lastDepth = Number(depthMatch[1]);
+      const parsed = parseInfoScore(line);
+      if (!parsed || parsed.multipv !== 1) return;
+
+      if (typeof parsed.depth === 'number') {
+        this.activeSearch.lastDepth = parsed.depth;
       }
-      const cpMatch = /\bscore\s+cp\s+(-?\d+)/.exec(line);
-      if (cpMatch) {
-        this.activeSearch.lastScoreCp = Number(cpMatch[1]);
+      // Always track last score for existing AI stalemate responder logic.
+      if (typeof parsed.cp === 'number') {
+        this.activeSearch.lastScoreCp = parsed.cp;
         this.activeSearch.lastMateIn = undefined;
-      }
-      const mateMatch = /\bscore\s+mate\s+(-?\d+)/.exec(line);
-      if (mateMatch) {
-        this.activeSearch.lastMateIn = Number(mateMatch[1]);
+      } else if (typeof parsed.mate === 'number') {
+        this.activeSearch.lastMateIn = parsed.mate;
         this.activeSearch.lastScoreCp = undefined;
+      }
+
+      // Only record exact (non-bound) scores for UI evaluation display.
+      if (!parsed.bound) {
+        if (typeof parsed.depth === 'number') {
+          this.activeSearch.exactDepth = parsed.depth;
+        }
+        if (typeof parsed.cp === 'number') {
+          this.activeSearch.exactScoreCp = parsed.cp;
+          this.activeSearch.exactMateIn = undefined;
+        } else if (typeof parsed.mate === 'number') {
+          this.activeSearch.exactMateIn = parsed.mate;
+          this.activeSearch.exactScoreCp = undefined;
+        }
+        this.activeSearch.onInfo?.(parsed, this.activeSearch.id);
       }
       return;
     }
@@ -181,24 +241,46 @@ export class StockfishClient {
       }
 
       if (search.cancelled) {
-        search.resolve(null);
+        this.resolveCancelled(search);
+        return;
+      }
+
+      if (search.kind === 'analysis') {
+        const hasExact =
+          typeof search.exactScoreCp === 'number' || typeof search.exactMateIn === 'number';
+        if (!hasExact) {
+          search.resolveAnalysis?.(null);
+          return;
+        }
+        search.resolveAnalysis?.({
+          fen: search.fen,
+          stm: search.stm,
+          depth: search.exactDepth ?? search.lastDepth ?? 0,
+          exactScoreCp: typeof search.exactScoreCp === 'number' ? search.exactScoreCp : null,
+          exactMateIn: typeof search.exactMateIn === 'number' ? search.exactMateIn : null,
+        });
         return;
       }
 
       const token = line.split(/\s+/)[1];
       const parsed = parseUciMove(token);
       if (!parsed) {
-        search.resolve(null);
+        search.resolveMove?.(null);
         return;
       }
 
-      search.resolve({
+      search.resolveMove?.({
         uci: token,
         move: parsed,
         engine: 'stockfish-19-lite',
+        fen: search.fen,
+        stm: search.stm,
         depth: search.lastDepth,
         scoreCp: search.lastScoreCp,
         mateIn: search.lastMateIn,
+        exactScoreCp: search.exactScoreCp,
+        exactMateIn: search.exactMateIn,
+        exactDepth: search.exactDepth,
       });
     }
   }
@@ -233,7 +315,7 @@ export class StockfishClient {
       clearTimeout(prev.timer);
       this.discardingStoppedBestmove = true;
       this.worker?.postMessage('stop');
-      prev.resolve(null);
+      this.resolveCancelled(prev);
       if (this.status === 'thinking') {
         this.setStatus('ready');
       }
@@ -250,11 +332,12 @@ export class StockfishClient {
   public getBestMove(
     fen: string,
     difficultyId: DifficultyId,
-    timeoutMs = 3500
+    timeoutMs = 3500,
+    onInfo?: (info: ParsedInfoScore, searchId: number) => void
   ): Promise<StockfishSearchResult | null> {
     const requestTicket = ++this.searchCounter;
 
-    // Cancel any currently running search immediately so stale moves never leak.
+    // Cancel any currently running search (move or background analysis) immediately.
     if (this.activeSearch) {
       const prev = this.activeSearch;
       this.activeSearch = null;
@@ -262,8 +345,10 @@ export class StockfishClient {
       clearTimeout(prev.timer);
       this.discardingStoppedBestmove = true;
       this.worker?.postMessage('stop');
-      prev.resolve(null);
+      this.resolveCancelled(prev);
     }
+
+    const stm = extractStmFromFen(fen);
 
     const run = async (): Promise<StockfishSearchResult | null> => {
       const initialized = await this.init();
@@ -296,11 +381,90 @@ export class StockfishClient {
 
         this.activeSearch = {
           id: requestTicket,
+          kind: 'move',
+          fen,
+          stm,
           cancelled: false,
-          resolve,
+          resolveMove: resolve,
+          onInfo,
           timer,
         };
         this.setStatus('thinking');
+
+        for (const cmd of commands) {
+          this.worker?.postMessage(cmd);
+        }
+      });
+    };
+
+    const next = this.searchQueue.then(run, run);
+    this.searchQueue = next.then(
+      () => undefined,
+      () => undefined
+    );
+    return next;
+  }
+
+  /**
+   * Lightweight full-strength background evaluation (D1) on the same worker.
+   * Does not mutate AI difficulty permanently because getBestMove always sets
+   * Skill Level, UCI_LimitStrength, and UCI_Elo explicitly via buildSearchCommands.
+   */
+  public analyzePosition(
+    fen: string,
+    options: AnalyzePositionOptions = {}
+  ): Promise<StockfishAnalysisResult | null> {
+    const depth = options.depth ?? 10;
+    const movetimeMs = options.movetimeMs ?? 400;
+    const timeoutMs = options.timeoutMs ?? 1500;
+    const requestTicket = ++this.searchCounter;
+
+    if (this.activeSearch) {
+      const prev = this.activeSearch;
+      this.activeSearch = null;
+      prev.cancelled = true;
+      clearTimeout(prev.timer);
+      this.discardingStoppedBestmove = true;
+      this.worker?.postMessage('stop');
+      this.resolveCancelled(prev);
+    }
+
+    const stm = extractStmFromFen(fen);
+
+    const run = async (): Promise<StockfishAnalysisResult | null> => {
+      const initialized = await this.init();
+      if (!initialized || !this.worker || requestTicket !== this.searchCounter) {
+        return null;
+      }
+
+      const ready = await this.waitForReady(Math.min(1200, timeoutMs));
+      if (!ready || !this.worker || requestTicket !== this.searchCounter) {
+        return null;
+      }
+
+      const commands = buildAnalysisCommands(fen, depth, movetimeMs);
+
+      return new Promise<StockfishAnalysisResult | null>((resolve) => {
+        const timer = setTimeout(() => {
+          if (this.activeSearch && this.activeSearch.id === requestTicket) {
+            this.activeSearch.cancelled = true;
+            this.activeSearch = null;
+            this.discardingStoppedBestmove = true;
+            this.worker?.postMessage('stop');
+            resolve(null);
+          }
+        }, timeoutMs);
+
+        this.activeSearch = {
+          id: requestTicket,
+          kind: 'analysis',
+          fen,
+          stm,
+          cancelled: false,
+          resolveAnalysis: resolve,
+          onInfo: options.onInfo,
+          timer,
+        };
 
         for (const cmd of commands) {
           this.worker?.postMessage(cmd);
