@@ -12,6 +12,8 @@ import {
   generateRoomCode,
   normalizeLocalMatchConfig,
   normalizeRoomCode,
+  resolveDisplayName,
+  MAX_DISPLAY_NAME_LENGTH,
   tickDualClock,
   validateUntrustedMovePayload,
 } from './multiplayerState.ts';
@@ -187,4 +189,17 @@ test('canRematchOnlineRoom only allows rematch once ended with both seats filled
   assert.equal(canRematchOnlineRoom('ended', 'w1', null), false);
   assert.equal(canRematchOnlineRoom('ended', null, 'b1'), false);
   assert.equal(canRematchOnlineRoom('ended', 'w1', 'b1'), true);
+});
+
+test('resolveDisplayName sanitizes, clamps to 40 chars, and falls back to profile or Guest', () => {
+  assert.equal(resolveDisplayName('  Ofek   K  '), 'Ofek K');
+  assert.equal(resolveDisplayName('x'.repeat(60)).length, MAX_DISPLAY_NAME_LENGTH);
+  assert.equal(resolveDisplayName('a'.repeat(39) + ' 😀').length <= MAX_DISPLAY_NAME_LENGTH, true);
+  assert.equal(resolveDisplayName('a'.repeat(39) + ' 😀').includes('\uFFFD'), false);
+  assert.equal(resolveDisplayName('', { displayName: 'Google Name', email: 'mail@example.com' }), 'Google Name');
+  assert.equal(resolveDisplayName('   ', { displayName: null, email: 'mail@example.com' }), 'mail');
+  assert.equal(resolveDisplayName(undefined, { displayName: null, email: null }), 'Guest');
+  assert.equal(resolveDisplayName(undefined, null), 'Guest');
+  assert.equal(resolveDisplayName('😀'.repeat(30)).length, MAX_DISPLAY_NAME_LENGTH);
+  assert.equal(resolveDisplayName('y'.repeat(45), { displayName: 'Google Name' }).length, MAX_DISPLAY_NAME_LENGTH);
 });

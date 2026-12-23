@@ -3,6 +3,7 @@ import {
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  signInAnonymously,
   signOut,
   onAuthStateChanged,
   type Auth,
@@ -42,6 +43,28 @@ export async function signInWithGoogleAccount(): Promise<User> {
   provider.setCustomParameters({ prompt: 'select_account' });
   const cred = await signInWithPopup(auth, provider);
   return cred.user;
+}
+
+let pendingAnonSignIn: Promise<User> | null = null;
+
+/**
+ * Returns the current user (Google or anonymous guest). If nobody is signed in,
+ * signs in anonymously. Concurrent callers share one in-flight sign-in so they
+ * never create two anonymous accounts.
+ */
+export async function ensureSignedInUser(): Promise<User> {
+  const { auth } = getFirebaseBundle();
+  // Wait for the persisted session (if any) to be restored before deciding nobody is signed in.
+  await auth.authStateReady();
+  if (auth.currentUser) return auth.currentUser;
+  if (!pendingAnonSignIn) {
+    pendingAnonSignIn = signInAnonymously(auth)
+      .then((cred) => cred.user)
+      .finally(() => {
+        pendingAnonSignIn = null;
+      });
+  }
+  return pendingAnonSignIn;
 }
 
 export async function signOutAccount(): Promise<void> {

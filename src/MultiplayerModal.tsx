@@ -14,12 +14,14 @@ import {
   canRematchOnlineRoom,
   clampIncrementSeconds,
   clampTimeSeconds,
+  MAX_DISPLAY_NAME_LENGTH,
   normalizeRoomCode,
   type LocalMatchConfig,
   type MatchHostSettings,
   type TimeControlPresetId,
 } from './chess/multiplayerState';
 import {
+  ensureSignedInUser,
   signInWithGoogleAccount,
   signOutAccount,
   subscribeAuthState,
@@ -89,6 +91,46 @@ function getApi(): WizardChessApi | undefined {
 
 type ModalTab = 'local' | 'online';
 
+const DISPLAY_NAME_STORAGE_KEY = 'truechess:displayName';
+
+function readStoredDisplayName(): string | null {
+  try {
+    return window.localStorage.getItem(DISPLAY_NAME_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function storeDisplayName(value: string): void {
+  try {
+    window.localStorage.setItem(DISPLAY_NAME_STORAGE_KEY, value);
+  } catch {
+    // Storage unavailable (private mode / blocked); the name still works for this session.
+  }
+}
+
+function authErrorCode(err: unknown): string {
+  return typeof err === 'object' && err !== null && 'code' in err ? String((err as { code: unknown }).code) : '';
+}
+
+function describeOnlineError(err: unknown, fallback: string): string {
+  if (authErrorCode(err) === 'auth/operation-not-allowed') {
+    return 'Guest play is unavailable because Anonymous sign-in is not enabled for this app in Firebase.';
+  }
+  return err instanceof Error ? err.message : fallback;
+}
+
+function describeGoogleSignInError(err: unknown): string {
+  const code = authErrorCode(err);
+  if (code === 'auth/unauthorized-domain') {
+    return 'This domain is not authorized for Google sign-in in Firebase.';
+  }
+  if (code === 'auth/operation-not-allowed') {
+    return 'Google sign-in is not enabled for this app in Firebase. You can still play online as a guest.';
+  }
+  return err instanceof Error ? err.message : 'Google sign-in failed.';
+}
+
 export default function MultiplayerModal({
   open,
   onClose,
@@ -114,6 +156,9 @@ export default function MultiplayerModal({
   const [joinCodeInput, setJoinCodeInput] = useState(initialInviteCode);
   const [hostSide, setHostSide] = useState<SideColor>('w');
   const [joinerSkin, setJoinerSkin] = useState<PieceSkin>(gameSettings.get().pieceSkin);
+  // Online display name: saved custom name wins; otherwise pre-filled from the Google profile once known.
+  const [displayName, setDisplayName] = useState<string>(() => readStoredDisplayName() ?? '');
+  const displayNameTouchedRef = useRef(readStoredDisplayName() !== null);
 
   // Shared host & per-side settings (Pass & Play + Create Online Room)
   const initialSettings = gameSettings.get();
@@ -148,6 +193,17 @@ export default function MultiplayerModal({
       setJoinCodeInput(initialInviteCode);
     }
   }, [initialInviteCode]);
+
+  useEffect(() => {
+    if (displayNameTouchedRef.current || !user || user.isAnonymous || !user.displayName) return;
+    setDisplayName(user.displayName.slice(0, MAX_DISPLAY_NAME_LENGTH));
+  }, [user]);
+
+  const handleDisplayNameChange = (value: string) => {
+    displayNameTouchedRef.current = true;
+    setDisplayName(value);
+    storeDisplayName(value);
+  };
 
   const cleanupOnlineListeners = useCallback(() => {
     roomUnsubRef.current?.();
@@ -376,13 +432,14 @@ export default function MultiplayerModal({
     try {
       await signInWithGoogleAccount();
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Google sign-in failed.');
+      setOnlineError(describeGoogleSignInError(err));
     } finally {
       setAuthBusy(false);
     }
   };
 
   const handleSignOut = async () => {
+    if (inOnlineMatch) return; // Never drop an (anonymous) seat mid-room; leave the room first.
     setAuthBusy(true);
     try {
       if (snapshot?.gameMode === 'multi') {
@@ -395,35 +452,30 @@ export default function MultiplayerModal({
   };
 
   const handleCreateOnline = async () => {
-    if (!user) {
-      setOnlineError('Please sign in with Google first.');
-      return;
-    }
     setOnlineBusy(true);
     setOnlineError('');
     setOnlineNotice('');
     try {
+      const activeUser = await ensureSignedInUser();
+      userRef.current = activeUser;
       const hostSkin = hostSide === 'w' ? whiteSkin : blackSkin;
       const result = await createOnlineRoom({
-        user,
+        user: activeUser,
         hostSide,
         hostSkin,
         hostSettings: buildHostSettings(),
+        displayName,
       });
       attachOnlineRoom(result.room, result.color);
       setOnlineNotice(`Room ${result.code} created! Share the code or invite link with your friend.`);
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Could not create private room.');
+      setOnlineError(describeOnlineError(err, 'Could not create private room.'));
     } finally {
       setOnlineBusy(false);
     }
   };
 
   const handleJoinOnline = async () => {
-    if (!user) {
-      setOnlineError('Please sign in with Google first.');
-      return;
-    }
     const clean = normalizeRoomCode(joinCodeInput);
     if (!clean) {
       setOnlineError('Enter a valid 6-character room code (no 0, O, 1, or I).');
@@ -433,10 +485,13 @@ export default function MultiplayerModal({
     setOnlineError('');
     setOnlineNotice('');
     try {
+      const activeUser = await ensureSignedInUser();
+      userRef.current = activeUser;
       const result = await joinOnlineRoom({
-        user,
+        user: activeUser,
         rawCode: clean,
         preferredSkin: joinerSkin,
+        displayName,
       });
       attachOnlineRoom(result.room, result.color);
       if (result.reconnected) {
@@ -445,7 +500,7 @@ export default function MultiplayerModal({
         onClose();
       }
     } catch (err) {
-      setOnlineError(err instanceof Error ? err.message : 'Could not join room.');
+      setOnlineError(describeOnlineError(err, 'Could not join room.'));
     } finally {
       setOnlineBusy(false);
     }
@@ -781,46 +836,63 @@ export default function MultiplayerModal({
 
           {tab === 'online' && (
             <div id="mp-panel-online" role="tabpanel" aria-labelledby="mp-tab-online" className="mp-panel">
-              {!user ? (
-                <div className="mp-cloud-notice">
-                  <div className="mp-cloud-notice-title">Sign In to Play Online</div>
-                  <p className="mp-cloud-notice-text">
-                    Online Private Rooms verify seat ownership, turn order, and host permissions using your Google
-                    account so players cannot spoof moves or alter the opponent&apos;s settings.
-                  </p>
-                  <div className="mp-auth-actions">
-                    <button
-                      type="button"
-                      id="btn-mp-google-signin"
-                      className="mp-primary-btn"
-                      disabled={authBusy}
-                      onClick={handleSignIn}
-                    >
-                      {authBusy ? 'Signing in...' : 'Sign in with Google'}
-                    </button>
-                  </div>
-                </div>
-              ) : (
+              {user && !user.isAnonymous ? (
                 <div className="mp-auth-bar">
                   <div className="mp-auth-user">
                     <span className="mp-auth-dot" aria-hidden="true"></span>
                     <span>{user.displayName || user.email || 'Signed In'}</span>
                   </div>
-                  <button
-                    type="button"
-                    className="hud-btn mp-compact-btn"
-                    disabled={authBusy}
-                    onClick={handleSignOut}
-                  >
-                    Sign Out
-                  </button>
+                  {!inOnlineMatch && (
+                    <button
+                      type="button"
+                      className="hud-btn mp-compact-btn"
+                      disabled={authBusy}
+                      onClick={handleSignOut}
+                    >
+                      Sign Out
+                    </button>
+                  )}
+                </div>
+              ) : (
+                !inOnlineMatch && (
+                  <div className="mp-auth-bar">
+                    <div className="mp-auth-user">
+                      <span>Playing as guest</span>
+                    </div>
+                    <button
+                      type="button"
+                      id="btn-mp-google-signin"
+                      className="hud-btn mp-compact-btn"
+                      disabled={authBusy || onlineBusy}
+                      onClick={handleSignIn}
+                    >
+                      {authBusy ? 'Signing in...' : 'Sign in with Google (optional)'}
+                    </button>
+                  </div>
+                )
+              )}
+
+              {!inOnlineMatch && (
+                <div className="mp-field">
+                  <label className="settings-label" htmlFor="mp-display-name">Display Name</label>
+                  <input
+                    id="mp-display-name"
+                    type="text"
+                    className="mp-input"
+                    maxLength={MAX_DISPLAY_NAME_LENGTH}
+                    placeholder="Guest"
+                    autoComplete="nickname"
+                    value={displayName}
+                    disabled={onlineBusy}
+                    onChange={(e) => handleDisplayNameChange(e.target.value)}
+                  />
                 </div>
               )}
 
               {onlineError && <div className="mp-feedback error" role="alert">{onlineError}</div>}
               {onlineNotice && <div className="mp-feedback notice" role="status">{onlineNotice}</div>}
 
-              {user && inOnlineMatch && onlineRoom && (
+              {inOnlineMatch && onlineRoom && (
                 <>
                   <div className="mp-room-card">
                     <div className="mp-room-code-row">
@@ -921,7 +993,7 @@ export default function MultiplayerModal({
                 </>
               )}
 
-              {user && !inOnlineMatch && (
+              {!inOnlineMatch && (
                 <>
                   <div className="settings-section-label">Join Existing Room</div>
                   <div className="mp-grid-2">
@@ -957,7 +1029,7 @@ export default function MultiplayerModal({
                     type="button"
                     id="btn-join-online-room"
                     className="hud-btn"
-                    disabled={onlineBusy || joinCodeInput.length !== 6}
+                    disabled={onlineBusy || authBusy || joinCodeInput.length !== 6}
                     onClick={handleJoinOnline}
                   >
                     {onlineBusy ? 'Connecting...' : 'Join / Reconnect'}
@@ -1003,7 +1075,7 @@ export default function MultiplayerModal({
                       type="button"
                       id="btn-create-online-room"
                       className="mp-primary-btn"
-                      disabled={onlineBusy}
+                      disabled={onlineBusy || authBusy}
                       onClick={handleCreateOnline}
                     >
                       {onlineBusy ? 'Creating...' : 'Create Private Room'}
