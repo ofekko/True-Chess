@@ -237,3 +237,109 @@ export function buildSearchCommands(fen: string, difficultyId: DifficultyId): st
   }
   return cmds;
 }
+
+export type EvalSource = 'ai-move' | 'analysis' | 'ai-hint';
+
+export interface EvalSample {
+  ply: number;
+  fen: string;
+  whiteCp: number | null;
+  mate: number | null;
+  depth: number;
+  bound: boolean;
+  source: EvalSource;
+}
+
+export interface ParsedInfoScore {
+  depth?: number;
+  cp?: number;
+  mate?: number;
+  bound: boolean;
+  multipv: number;
+}
+
+export function fenPositionKey(fen: string | null | undefined): string {
+  if (!fen || typeof fen !== 'string') return '';
+  const parts = fen.trim().split(/\s+/);
+  return parts.slice(0, 4).join(' ');
+}
+
+export function parseInfoScore(line: string): ParsedInfoScore | null {
+  if (!line || typeof line !== 'string') return null;
+  if (!/^info\b/.test(line)) return null;
+  if (!/\bscore\s+(?:cp|mate)\s+-?\d+/.test(line)) return null;
+
+  const depthMatch = /\bdepth\s+(\d+)/.exec(line);
+  const multipvMatch = /\bmultipv\s+(\d+)/.exec(line);
+  const cpMatch = /\bscore\s+cp\s+(-?\d+)/.exec(line);
+  const mateMatch = /\bscore\s+mate\s+(-?\d+)/.exec(line);
+  const bound = /\b(lowerbound|upperbound)\b/.test(line);
+
+  const result: ParsedInfoScore = {
+    bound,
+    multipv: multipvMatch ? Number(multipvMatch[1]) : 1,
+  };
+  if (depthMatch) {
+    result.depth = Number(depthMatch[1]);
+  }
+  if (mateMatch) {
+    result.mate = Number(mateMatch[1]);
+  } else if (cpMatch) {
+    result.cp = Number(cpMatch[1]);
+  } else {
+    return null;
+  }
+  return result;
+}
+
+export function toWhitePerspective(value: number, stm: PieceColor): number {
+  const flipped = stm === 'w' ? value : -value;
+  return Object.is(flipped, -0) ? 0 : flipped;
+}
+
+export function evalToWhiteShare(
+  sample: { whiteCp: number | null; mate: number | null } | null | undefined,
+  stm?: PieceColor
+): number {
+  if (!sample) return 50;
+  if (typeof sample.mate === 'number') {
+    if (sample.mate > 0) return 96;
+    if (sample.mate < 0) return 4;
+    // mate === 0 means side to move is mated (the other side won)
+    return stm === 'b' ? 96 : 4;
+  }
+  if (typeof sample.whiteCp === 'number' && Number.isFinite(sample.whiteCp)) {
+    const share = 50 + 50 * Math.tanh(sample.whiteCp / 400);
+    return Math.max(4, Math.min(96, share));
+  }
+  return 50;
+}
+
+export function formatEval(
+  sample: { whiteCp: number | null; mate: number | null } | null | undefined
+): string {
+  if (!sample) return '—';
+  if (typeof sample.mate === 'number' && Number.isFinite(sample.mate)) {
+    if (sample.mate > 0) return `M${sample.mate}`;
+    if (sample.mate < 0) return `−M${Math.abs(sample.mate)}`;
+    return 'M0';
+  }
+  if (typeof sample.whiteCp === 'number' && Number.isFinite(sample.whiteCp)) {
+    const pawns = sample.whiteCp / 100;
+    if (Math.abs(pawns) < 0.05) return '0.0';
+    const absText = Math.abs(pawns).toFixed(1);
+    return pawns > 0 ? `+${absText}` : `−${absText}`;
+  }
+  return '—';
+}
+
+export function buildAnalysisCommands(fen: string, depth = 10, movetimeMs = 400): string[] {
+  const safeDepth = Math.max(1, Math.floor(depth));
+  const safeTime = Math.max(50, Math.floor(movetimeMs));
+  return [
+    'setoption name Skill Level value 20',
+    'setoption name UCI_LimitStrength value false',
+    `position fen ${fen}`,
+    `go depth ${safeDepth} movetime ${safeTime}`,
+  ];
+}

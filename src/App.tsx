@@ -8,10 +8,24 @@ import {
   parseMaterialAdvantage,
   parseMoveCountBadge,
   resolveBottomSide,
-  resolvePlayerStripLabels,
   type HudGameMode,
   type HudSideColor,
 } from './chess/hudStrips';
+import { formatEval, type PieceType } from './chess/stockfishProtocol';
+import type { DerivedCapturedState } from './chess/hudCaptured';
+import {
+  CapturedPiecesRow,
+  CheckmateCrownSvg,
+  ChessPieceSilhouette,
+  DockKingCrest,
+  EvalBar,
+  EvalPanel,
+  EvalSparkline,
+  OgeeTip,
+  OrnateFrame,
+  OrnateSvgSprite,
+  type EvalEventDetail,
+} from './components/OrnateAssets';
 
 interface MirroredClockState {
   visible: boolean;
@@ -61,6 +75,57 @@ const INITIAL_MIRRORED_HUD: MirroredHudState = {
   },
 };
 
+const INITIAL_EVAL_STATE: EvalEventDetail = {
+  current: null,
+  history: [],
+  positionFen: '',
+  ply: 0,
+};
+
+const INITIAL_CAPTURED_STATE: DerivedCapturedState = {
+  byWhite: [],
+  byBlack: [],
+  materialDiff: 0,
+};
+
+function readInitialEvalVisible(): boolean {
+  try {
+    const raw = window.localStorage.getItem('tc.evalVisible');
+    if (raw === 'false') return false;
+  } catch {
+    // Ignore storage errors
+  }
+  return true;
+}
+
+function resolveCardIdentity(opts: {
+  side: HudSideColor;
+  gameMode: HudGameMode;
+  playerColor: HudSideColor;
+  aiSelfPlay: boolean;
+}): { title: string; subtitle: string; isEngine: boolean } {
+  const colorName = opts.side === 'w' ? 'White' : 'Black';
+  if (opts.aiSelfPlay) {
+    return { title: 'Stockfish', subtitle: `${colorName} · Engine`, isEngine: true };
+  }
+  if (opts.gameMode === 'local') {
+    return { title: colorName, subtitle: 'Pass & Play', isEngine: false };
+  }
+  if (opts.gameMode === 'multi') {
+    const isYou = opts.side === opts.playerColor;
+    return {
+      title: isYou ? 'You' : 'Opponent',
+      subtitle: `${colorName} · Online`,
+      isEngine: false,
+    };
+  }
+  // Single player vs Stockfish
+  const isYou = opts.side === opts.playerColor;
+  return isYou
+    ? { title: 'You', subtitle: `${colorName} · Player`, isEngine: false }
+    : { title: 'Stockfish', subtitle: `${colorName} · Engine`, isEngine: true };
+}
+
 export default function App() {
   const initializedRef = useRef(false);
   const playLocalBtnRef = useRef<HTMLButtonElement>(null);
@@ -78,6 +143,8 @@ export default function App() {
   const [entryDismissed, setEntryDismissed] = useState(false);
   const [mobileSheetOpen, setMobileSheetOpen] = useState(false);
   const [camPopoverOpen, setCamPopoverOpen] = useState(false);
+  const [evalPanelOpen, setEvalPanelOpen] = useState(false);
+  const [evalBarVisible, setEvalBarVisible] = useState<boolean>(readInitialEvalVisible);
   const [moveLogCollapsed, setMoveLogCollapsed] = useState(() =>
     typeof window !== 'undefined' ? window.innerWidth <= 768 : false
   );
@@ -91,6 +158,8 @@ export default function App() {
   const [playerColor, setPlayerColor] = useState<HudSideColor>('w');
   const [aiSelfPlay, setAiSelfPlay] = useState(false);
   const [mirrored, setMirrored] = useState<MirroredHudState>(INITIAL_MIRRORED_HUD);
+  const [evalState, setEvalState] = useState<EvalEventDetail>(INITIAL_EVAL_STATE);
+  const [capturedState, setCapturedState] = useState<DerivedCapturedState>(INITIAL_CAPTURED_STATE);
 
   const dismissEntry = useCallback(() => {
     setEntryDismissed(true);
@@ -114,6 +183,24 @@ export default function App() {
     window.addEventListener('wizard-chess-loaded', onLoaded);
     return () => window.removeEventListener('wizard-chess-loaded', onLoaded);
   }, [inviteCode, dismissEntry]);
+
+  // Listen for real Stockfish eval and per-piece captured events
+  useEffect(() => {
+    const onEval = (e: Event) => {
+      const detail = (e as CustomEvent<EvalEventDetail>).detail;
+      if (detail) setEvalState(detail);
+    };
+    const onCaptured = (e: Event) => {
+      const detail = (e as CustomEvent<DerivedCapturedState>).detail;
+      if (detail) setCapturedState(detail);
+    };
+    window.addEventListener('wizard-chess-eval', onEval);
+    window.addEventListener('wizard-chess-captured', onCaptured);
+    return () => {
+      window.removeEventListener('wizard-chess-eval', onEval);
+      window.removeEventListener('wizard-chess-captured', onCaptured);
+    };
+  }, []);
 
   // Track mode/side changes for player strips & orientation
   useEffect(() => {
@@ -223,6 +310,7 @@ export default function App() {
       if (e.key === 'Escape') {
         setMobileSheetOpen(false);
         setCamPopoverOpen(false);
+        setEvalPanelOpen(false);
       }
     };
     const handleResize = () => {
@@ -256,6 +344,32 @@ export default function App() {
     return () => document.removeEventListener('pointerdown', onPointerDown);
   }, [camPopoverOpen]);
 
+  // Close desktop Eval popover on outside click
+  useEffect(() => {
+    if (!evalPanelOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target?.closest('#eval-panel') || target?.closest('#btn-eval-toggle')) {
+        return;
+      }
+      setEvalPanelOpen(false);
+    };
+    document.addEventListener('pointerdown', onPointerDown);
+    return () => document.removeEventListener('pointerdown', onPointerDown);
+  }, [evalPanelOpen]);
+
+  const toggleEvalBarVisible = () => {
+    setEvalBarVisible((prev) => {
+      const next = !prev;
+      try {
+        window.localStorage.setItem('tc.evalVisible', String(next));
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  };
+
   const handleRestoreUI = () => {
     const win = window as unknown as { wizardChess?: { toggleUI?: (force?: boolean) => void } };
     if (win.wizardChess?.toggleUI) {
@@ -284,60 +398,111 @@ export default function App() {
 
   const bottomSide = resolveBottomSide(gameMode, playerColor, aiSelfPlay);
   const topSide: HudSideColor = bottomSide === 'w' ? 'b' : 'w';
-  const labels = resolvePlayerStripLabels({ gameMode, playerColor, aiSelfPlay });
 
-  const renderStripContent = (side: HudSideColor, isBottom: boolean) => {
+  const evalScoreText = formatEval(evalState.current);
+  const hasEvalScore = Boolean(evalState.current);
+
+  const renderPlayerCard = (side: HudSideColor, isTop: boolean) => {
     const isWhite = side === 'w';
-    const label = isWhite ? labels.whiteLabel : labels.blackLabel;
-    const capturedCount = isWhite ? mirrored.capturedWhite : mirrored.capturedBlack;
-    const hasAdvantage = mirrored.materialSide === side && mirrored.materialValue > 0;
+    const identity = resolveCardIdentity({ side, gameMode, playerColor, aiSelfPlay });
+    const capturedPieces: PieceType[] = isWhite ? capturedState.byWhite : capturedState.byBlack;
+    const victimColor: HudSideColor = isWhite ? 'b' : 'w';
+    const fallbackCount = isWhite ? mirrored.capturedWhite : mirrored.capturedBlack;
+    const materialLead =
+      capturedState.materialDiff !== 0
+        ? isWhite && capturedState.materialDiff > 0
+          ? capturedState.materialDiff
+          : !isWhite && capturedState.materialDiff < 0
+            ? Math.abs(capturedState.materialDiff)
+            : 0
+        : mirrored.materialSide === side && mirrored.materialValue > 0
+          ? mirrored.materialValue
+          : 0;
+
     const clockText = isWhite ? mirrored.clock.whiteText : mirrored.clock.blackText;
     const clockActive = isWhite ? mirrored.clock.whiteActive : mirrored.clock.blackActive;
     const clockLow = isWhite ? mirrored.clock.whiteLow : mirrored.clock.blackLow;
     const clockFlagged = isWhite ? mirrored.clock.whiteFlagged : mirrored.clock.blackFlagged;
 
+    const ariaLabel = isTop
+      ? `${identity.title}, ${identity.subtitle}, evaluation ${evalScoreText}`
+      : `${identity.title}, ${identity.subtitle}`;
+
     return (
-      <div className={`player-strip-inner ${isWhite ? 'side-white' : 'side-black'}`} id={isWhite ? 'side-white' : 'side-black'}>
-        <span className={`side-glyph ${isWhite ? 'white' : 'black'}`} aria-hidden="true" />
-        <span className="strip-name">{label}</span>
-        {mirrored.capturedFallback && isBottom ? (
-          <span className="strip-captured">{mirrored.capturedFallback}</span>
-        ) : (
-          <span
-            className="strip-captured"
-            title={`Pieces captured by ${isWhite ? 'White' : 'Black'}: ${capturedCount}`}
+      <div
+        className={`plate-elev player-strip-wrap ${isTop ? 'is-top-card' : 'is-bottom-card'}`}
+        id={isTop ? 'strip-top' : 'strip-bottom'}
+        aria-label={ariaLabel}
+      >
+        <div
+          className={`player-medallion ${isWhite ? 'is-white-side' : 'is-black-side'}`}
+          aria-hidden="true"
+        >
+          <ChessPieceSilhouette
+            piece={identity.isEngine ? 'knight' : 'king'}
+            tone={isWhite ? 'ivory' : 'obsidian'}
+            size={28}
+          />
+        </div>
+        <div className="player-strip ornate">
+          <OrnateFrame />
+          {isTop && <OgeeTip side="right" />}
+          <div
+            className={`player-strip-inner ${isWhite ? 'side-white' : 'side-black'}`}
+            id={isWhite ? 'side-white' : 'side-black'}
           >
-            ×{capturedCount}
-          </span>
-        )}
-        {hasAdvantage && (
-          <span className="strip-material" aria-label={`Material advantage plus ${mirrored.materialValue}`}>
-            +{mirrored.materialValue}
-          </span>
-        )}
-        <span className="strip-spacer" aria-hidden="true" />
-        {mirrored.clock.visible && (
-          <span
-            className={
-              'strip-clock' +
-              (clockActive ? ' is-active' : '') +
-              (clockLow ? ' is-low' : '') +
-              (clockFlagged ? ' is-flagged' : '')
-            }
-            aria-label={`${isWhite ? 'White' : 'Black'} clock ${clockText}`}
-          >
-            {clockText}
-          </span>
-        )}
+            <div className="strip-identity">
+              <div className="strip-name-row">
+                <span className="strip-name">{identity.title}</span>
+                <CapturedPiecesRow
+                  pieces={capturedPieces}
+                  victimColor={victimColor}
+                  materialLead={materialLead}
+                  fallbackCount={fallbackCount}
+                />
+              </div>
+              <span className="strip-subtitle">{identity.subtitle}</span>
+            </div>
+
+            {isTop && (
+              <>
+                <span className="strip-bronze-divider" aria-hidden="true" />
+                <div className="strip-eval-block">
+                  <EvalSparkline history={evalState.history} variant="mini" />
+                  <span className={`strip-eval-score ${hasEvalScore ? '' : 'is-unknown'}`}>
+                    {evalScoreText}
+                  </span>
+                </div>
+              </>
+            )}
+
+            {mirrored.clock.visible && (
+              <span
+                className={
+                  'strip-clock' +
+                  (clockActive ? ' is-active' : '') +
+                  (clockLow ? ' is-low' : '') +
+                  (clockFlagged ? ' is-flagged' : '')
+                }
+                aria-label={`${isWhite ? 'White' : 'Black'} clock ${clockText}`}
+              >
+                {clockText}
+              </span>
+            )}
+          </div>
+        </div>
       </div>
     );
   };
 
   return (
     <>
+      <OrnateSvgSprite />
+
       {/* Entry / Loading Overlay */}
       <div id="loading-overlay" className={entryDismissed ? 'hidden' : assetsLoaded ? 'loaded' : ''}>
-        <div className="entry-card">
+        <div className="entry-card ornate plate-elev">
+          <OrnateFrame />
           <div className="loader-title">Wizard Chess</div>
           <div className="entry-progress-block">
             <div className="loader-bar-wrap">
@@ -395,7 +560,7 @@ export default function App() {
         Show UI
       </button>
 
-      {/* Top Band: Settings + Opponent Strip + Turn Chip */}
+      {/* Top Band: Settings Medallion + Opponent Card + Turn Chip + Top-Right Eval Toggle */}
       <div id="hud-top">
         <div className="hud-group" id="hud-left">
           <div className="brand-pill">
@@ -403,12 +568,13 @@ export default function App() {
           </div>
 
           <div className="hud-top-center">
-            <div className="plate-elev player-strip-wrap" id="strip-top" aria-label="Opponent status">
-              <div className="player-strip">{renderStripContent(topSide, false)}</div>
-            </div>
+            {renderPlayerCard(topSide, true)}
 
             <div className="turn-chip-elev">
-              <div className="status-pill" id="status-pill">
+              <div className="status-pill ornate" id="status-pill">
+                <OrnateFrame />
+                <OgeeTip side="left" />
+                <OgeeTip side="right" />
                 <span className="turn-dot" id="turn-dot"></span>
                 <span id="turn-text">White to Move</span>
                 <span className="turn-chip-divider" aria-hidden="true" />
@@ -418,6 +584,40 @@ export default function App() {
                   <span className="timer-value" id="game-timer-value">00:00</span>
                 </span>
               </div>
+            </div>
+          </div>
+
+          {/* Top-right circular bronze icon cluster: Eval / Sparkline card toggle */}
+          <div className="icon-cluster">
+            <div className="plate-focus-wrap icon-btn-wrap">
+              <button
+                type="button"
+                id="btn-eval-toggle"
+                className={`icon-medallion-btn ${evalPanelOpen ? 'active' : ''}`}
+                aria-label="Engine Evaluation"
+                title="Engine Evaluation"
+                aria-pressed={evalPanelOpen}
+                aria-controls="eval-panel"
+                onClick={() => setEvalPanelOpen((prev) => !prev)}
+              >
+                <svg
+                  viewBox="0 0 24 24"
+                  width="20"
+                  height="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="1.8"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  aria-hidden="true"
+                  focusable="false"
+                >
+                  <line x1="6" y1="18" x2="6" y2="12" />
+                  <line x1="12" y1="18" x2="12" y2="7" />
+                  <line x1="18" y1="18" x2="18" y2="10" />
+                  <line x1="4" y1="19.5" x2="20" y2="19.5" />
+                </svg>
+              </button>
             </div>
           </div>
 
@@ -482,7 +682,7 @@ export default function App() {
                 type="button"
                 className="hud-btn"
                 id="btn-multiplayer"
-                title="Open Pass & Play and Online Private Room options"
+                title="Open Pass & Play and Online Private Rooms"
                 onClick={() => {
                   setMobileSheetOpen(false);
                   setMultiplayerRequestedTab(null);
@@ -496,19 +696,8 @@ export default function App() {
               <button
                 type="button"
                 className="hud-btn"
-                id="btn-side-toggle"
-                title="Switch between Playing as White and Playing as Black"
-                onClick={() => setMobileSheetOpen(false)}
-              >
-                Play as Black
-              </button>
-            </div>
-            <div className="plate-focus-wrap">
-              <button
-                type="button"
-                className="hud-btn"
                 id="btn-ai-move"
-                title="Let Stockfish AI make the next move immediately"
+                title="Ask Stockfish to play the current turn immediately"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 AI Move
@@ -519,11 +708,21 @@ export default function App() {
                 type="button"
                 className="hud-btn"
                 id="btn-ai-game"
-                aria-pressed="false"
-                title="Watch Stockfish AI play a full game against itself"
+                title="Toggle AI vs AI Automated Match"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 AI Game
+              </button>
+            </div>
+            <div className="plate-focus-wrap">
+              <button
+                type="button"
+                className="hud-btn"
+                id="btn-side-toggle"
+                title="Switch White / Black Player Side"
+                onClick={() => setMobileSheetOpen(false)}
+              >
+                Play as Black
               </button>
             </div>
           </div>
@@ -532,22 +731,35 @@ export default function App() {
             <div className="plate-focus-wrap">
               <button
                 type="button"
-                className="hud-btn"
+                className="hud-btn hud-btn-action"
                 id="btn-revert"
+                title="Revert Previous Move"
+                aria-label="Undo previous move"
                 disabled
-                title="Revert to previous move"
                 onClick={() => setMobileSheetOpen(false)}
               >
-                Revert
+                Undo
               </button>
             </div>
             <div className="plate-focus-wrap">
               <button
                 type="button"
-                className="hud-btn mp-danger-btn"
+                className="hud-btn hud-btn-action"
+                id="btn-reset"
+                title="Reset Board"
+                aria-label="Reset board"
+                onClick={() => setMobileSheetOpen(false)}
+              >
+                Reset
+              </button>
+            </div>
+            <div className="plate-focus-wrap">
+              <button
+                type="button"
+                className="hud-btn danger"
                 id="btn-resign"
+                title="Resign current match"
                 style={{ display: 'none' }}
-                title="Resign the current multiplayer match"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 Resign
@@ -556,10 +768,10 @@ export default function App() {
             <div className="plate-focus-wrap">
               <button
                 type="button"
-                className="hud-btn"
+                className="hud-btn primary"
                 id="btn-rematch"
+                title="Start a rematch in this match"
                 style={{ display: 'none' }}
-                title="Start a rematch with the same match settings"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 Rematch
@@ -568,24 +780,13 @@ export default function App() {
             <div className="plate-focus-wrap">
               <button
                 type="button"
-                className="hud-btn"
+                className="hud-btn danger"
                 id="btn-leave-multi"
+                title="Leave Multiplayer Match"
                 style={{ display: 'none' }}
-                title="Leave multiplayer and return to single player"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 Leave Match
-              </button>
-            </div>
-            <div className="plate-focus-wrap">
-              <button
-                type="button"
-                className="hud-btn"
-                id="btn-reset"
-                title="Start a fresh game on the altar"
-                onClick={() => setMobileSheetOpen(false)}
-              >
-                New Game
               </button>
             </div>
           </div>
@@ -596,7 +797,7 @@ export default function App() {
                 type="button"
                 className="hud-btn"
                 id="btn-hide-ui"
-                title="Toggle HUD visibility (Shortcut: H)"
+                title="Toggle Cinematic Fullscreen (H)"
                 onClick={() => setMobileSheetOpen(false)}
               >
                 Hide UI [H]
@@ -604,20 +805,47 @@ export default function App() {
             </div>
           </div>
 
-          <div className="mobile-sheet-hint">
-            <strong>Touch:</strong> Tap Piece to Move · 1-Finger Drag: Orbit · 2-Finger Drag: Pan · Pinch: Zoom
+          {/* Mobile inline Eval Bar visibility toggle inside More sheet */}
+          <div className="mobile-more-eval-row">
+            <button
+              type="button"
+              className={`hud-btn ${evalBarVisible ? 'active' : ''}`}
+              aria-pressed={evalBarVisible}
+              onClick={toggleEvalBarVisible}
+            >
+              {evalBarVisible ? 'Hide Eval Bar' : 'Show Eval Bar'}
+            </button>
           </div>
         </div>
       </div>
 
-      {/* Camera Views: Desktop bottom-right segmented control / Mobile Cam popover above dock */}
+      {/* Expanded Engine Evaluation Popover (anchored top-right under Eval toggle) */}
+      {evalPanelOpen && (
+        <EvalPanel
+          evalState={evalState}
+          byWhite={capturedState.byWhite}
+          byBlack={capturedState.byBlack}
+          topSide={topSide}
+          onClose={() => setEvalPanelOpen(false)}
+        />
+      )}
+
+      {/* Vertical Stockfish Evaluation Bar */}
+      <EvalBar
+        evalState={evalState}
+        bottomSide={bottomSide}
+        visible={evalBarVisible}
+      />
+
+      {/* Camera Segmented Group (Desktop bottom-right / Mobile popover above Camera slot) */}
       <div
+        className={`hud-camera-group ${camPopoverOpen ? 'mobile-cam-open' : ''}`}
         id="hud-camera-group"
-        className={`hud-camera-group ${camPopoverOpen ? 'cam-popover-open' : ''}`}
         role="group"
         aria-label="Camera views"
       >
-        <div className="camera-segmented-inner">
+        <div className="cam-group-inner ornate">
+          <OrnateFrame />
           <button
             type="button"
             className="hud-btn cam-seg-btn active"
@@ -660,7 +888,7 @@ export default function App() {
       {/* AI Negotiation Banner */}
       <div id="ai-negotiation-banner" className="ai-negotiation-banner" role="status" aria-live="polite"></div>
 
-      {/* Move Log: Desktop right drawer / Mobile bottom sheet */}
+      {/* Move History: Desktop right drawer / Mobile bottom sheet */}
       <aside
         id="move-history-panel"
         className={`move-log-panel ${moveLogCollapsed ? 'collapsed' : ''}`}
@@ -668,10 +896,11 @@ export default function App() {
         onWheel={(e) => e.stopPropagation()}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <div className="move-log-surface">
+        <div className="move-log-surface ornate">
+          <OrnateFrame />
           <div className="move-log-header">
             <div className="move-log-title-wrap">
-              <span className="move-log-title">Move Log</span>
+              <span className="move-log-title">Move History</span>
               <span id="move-history-count" className="move-log-count">0 moves</span>
             </div>
             <button
@@ -680,10 +909,24 @@ export default function App() {
               className="move-log-toggle"
               aria-expanded={!moveLogCollapsed}
               aria-controls="move-history-list"
-              title={moveLogCollapsed ? 'Expand move log' : 'Collapse move log'}
+              title={moveLogCollapsed ? 'Expand move history' : 'Collapse move history'}
               onClick={() => setMoveLogCollapsed((prev) => !prev)}
             >
-              {moveLogCollapsed ? '+' : '−'}
+              <svg
+                viewBox="0 0 16 16"
+                width="14"
+                height="14"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                className={`move-log-chevron ${moveLogCollapsed ? 'is-collapsed' : ''}`}
+                aria-hidden="true"
+                focusable="false"
+              >
+                <polyline points="4 10 8 6 12 10" />
+              </svg>
             </button>
           </div>
           <div
@@ -699,14 +942,16 @@ export default function App() {
         </div>
       </aside>
 
-      {/* Bottom Player Strip ("You") */}
-      <div className="plate-elev player-strip-wrap" id="strip-bottom" aria-label="Your status">
-        <div className="player-strip">{renderStripContent(bottomSide, true)}</div>
-      </div>
+      {/* Bottom Player Card ("You") */}
+      {renderPlayerCard(bottomSide, false)}
 
-      {/* Mobile Thumb Dock (<= 768px) */}
+      {/* Mobile Thumb Dock (<= 768px) with Arched Shoulders + King Crest */}
       <nav id="mobile-thumb-dock" className="mobile-thumb-dock" aria-label="Game controls">
-        <div className="mobile-dock-inner">
+        <DockKingCrest />
+        <div className="mobile-dock-inner ornate">
+          <OrnateFrame />
+          <OgeeTip side="left" />
+          <OgeeTip side="right" />
           <button
             type="button"
             className={`dock-slot ${!moveLogCollapsed ? 'active' : ''}`}
@@ -715,11 +960,12 @@ export default function App() {
             onClick={() => {
               setMobileSheetOpen(false);
               setCamPopoverOpen(false);
+              setEvalPanelOpen(false);
               setMoveLogCollapsed((prev) => !prev);
             }}
           >
             <span className="dock-icon-wrap" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01" />
               </svg>
               {mirrored.moveCount > 0 && <span className="dock-badge">{mirrored.moveCount}</span>}
@@ -735,7 +981,7 @@ export default function App() {
               onClick={() => document.getElementById('btn-resign')?.click()}
             >
               <span className="dock-icon-wrap" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z" />
                   <line x1="4" y1="22" x2="4" y2="15" />
                 </svg>
@@ -750,7 +996,7 @@ export default function App() {
               onClick={() => document.getElementById('btn-revert')?.click()}
             >
               <span className="dock-icon-wrap" aria-hidden="true">
-                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+                <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                   <polyline points="9 14 4 9 9 4" />
                   <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
                 </svg>
@@ -768,11 +1014,12 @@ export default function App() {
             onClick={() => {
               setCamPopoverOpen(false);
               setMoveLogCollapsed(true);
+              setEvalPanelOpen(false);
               setMobileSheetOpen((prev) => !prev);
             }}
           >
             <span className="dock-icon-wrap" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                 <circle cx="5" cy="12" r="1.5" />
                 <circle cx="12" cy="12" r="1.5" />
                 <circle cx="19" cy="12" r="1.5" />
@@ -790,16 +1037,17 @@ export default function App() {
             onClick={() => {
               setMobileSheetOpen(false);
               setMoveLogCollapsed(true);
+              setEvalPanelOpen(false);
               setCamPopoverOpen((prev) => !prev);
             }}
           >
             <span className="dock-icon-wrap" aria-hidden="true">
-              <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
+              <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round">
                 <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
                 <circle cx="12" cy="13" r="4" />
               </svg>
             </span>
-            <span className="dock-label">Cam</span>
+            <span className="dock-label">Camera</span>
           </button>
         </div>
       </nav>
@@ -818,9 +1066,12 @@ export default function App() {
       {/* Verdict Card */}
       <div id="checkmate-overlay" role="status" aria-live="polite">
         <div className="checkmate-banner-elev">
-          <div className="checkmate-banner engraved-panel">
+          <div className="checkmate-banner engraved-panel ornate">
+            <OrnateFrame />
             <div className="checkmate-ornament">Sanctum Judgment</div>
-            <div className="checkmate-crown" id="checkmate-crown">♔</div>
+            <div className="checkmate-crown" id="checkmate-crown">
+              <CheckmateCrownSvg />
+            </div>
             <div className="checkmate-title" id="checkmate-title">Checkmate</div>
             <div className="checkmate-rule" aria-hidden="true"></div>
             <div className="checkmate-subtitle" id="checkmate-subtitle">
