@@ -6929,6 +6929,7 @@ export function initWizardChess() {
         const expectedSeq = appliedMoveSeq + 1;
         const validated = validateUntrustedMovePayload(rawMove, expectedSeq, currentTurn);
         if (!validated.ok) {
+          console.warn('[multiplayer] Ignored invalid online move:', validated.reason, rawMove);
           return;
         }
         const mv = validated.value;
@@ -6937,9 +6938,10 @@ export function initWizardChess() {
           return;
         }
         // Double-check strict chess legality locally (never trust remote payload blindly)
-        const legal = getLegalMovesForSquare(mv.from.r, mv.from.c);
+        const legal = getLegalMovesForPiece(mv.from.r, mv.from.c);
         const isLegal = legal.some((sq) => sq.r === mv.to.r && sq.c === mv.to.c);
         if (!isLegal) {
+          console.warn('[multiplayer] Ignored illegal online move:', mv);
           return;
         }
 
