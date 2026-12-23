@@ -304,3 +304,31 @@ export function canUserEditSideSkin(
 export function canUserEditHostSettings(userUid: string | null, hostUid: string | null): boolean {
   return Boolean(userUid && hostUid && userUid === hostUid);
 }
+
+/** firestore.rules: whiteName / blackName must be null or a string of at most 40 characters. */
+export const MAX_DISPLAY_NAME_LENGTH = 40;
+
+function cleanDisplayName(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  // Slice by code points so a surrogate pair (e.g. emoji) is never split, then keep within 40 UTF-16 units for rules size().
+  let out = Array.from(collapsed).slice(0, MAX_DISPLAY_NAME_LENGTH).join('');
+  while (out.length > MAX_DISPLAY_NAME_LENGTH) out = Array.from(out).slice(0, -1).join('');
+  return out.trim();
+}
+
+/**
+ * Picks the online seat name: custom nickname if given, else the account's display name,
+ * else the email local part, else 'Guest'. Always non-empty and at most 40 characters.
+ */
+export function resolveDisplayName(
+  custom: unknown,
+  user?: { displayName?: string | null; email?: string | null } | null
+): string {
+  return (
+    cleanDisplayName(custom) ||
+    cleanDisplayName(user?.displayName) ||
+    cleanDisplayName(user?.email?.split('@')[0]) ||
+    'Guest'
+  );
+}

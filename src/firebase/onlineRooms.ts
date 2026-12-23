@@ -16,6 +16,7 @@ import {
   generateRoomCode,
   normalizeHostSettings,
   normalizeRoomCode,
+  resolveDisplayName,
   type MatchHostSettings,
 } from '../chess/multiplayerState';
 import {
@@ -68,9 +69,8 @@ export interface OnlineMoveDoc {
   createdAt?: Timestamp;
 }
 
-function safeDisplayName(user: User): string {
-  const raw = (user.displayName || user.email?.split('@')[0] || 'Player').trim();
-  return raw.slice(0, 40) || 'Player';
+function safeDisplayName(user: User, displayName?: string): string {
+  return resolveDisplayName(displayName, user);
 }
 
 function clampClockMs(ms: number): number {
@@ -83,12 +83,13 @@ export async function createOnlineRoom(params: {
   hostSide: SideColor;
   hostSkin: PieceSkin;
   hostSettings: MatchHostSettings;
+  displayName?: string;
 }): Promise<{ code: string; color: SideColor; room: OnlineRoomDoc }> {
   const { db } = getFirebaseBundle();
   const hostSettings = normalizeHostSettings(params.hostSettings);
   const hostSkin = normalizePieceSkin(params.hostSkin);
   const side: SideColor = params.hostSide === 'b' ? 'b' : 'w';
-  const name = safeDisplayName(params.user);
+  const name = safeDisplayName(params.user, params.displayName);
 
   // Try up to 6 generated codes to avoid collisions
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -143,6 +144,7 @@ export async function joinOnlineRoom(params: {
   user: User;
   rawCode: string;
   preferredSkin: PieceSkin;
+  displayName?: string;
 }): Promise<{ code: string; color: SideColor; room: OnlineRoomDoc; reconnected: boolean }> {
   const code = normalizeRoomCode(params.rawCode);
   if (!code) {
@@ -151,7 +153,7 @@ export async function joinOnlineRoom(params: {
   const { db } = getFirebaseBundle();
   const roomRef = doc(db, 'rooms', code);
   const skin = normalizePieceSkin(params.preferredSkin);
-  const name = safeDisplayName(params.user);
+  const name = safeDisplayName(params.user, params.displayName);
 
   return runTransaction(db, async (tx) => {
     const snap = await tx.get(roomRef);
