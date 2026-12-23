@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  canRematchOnlineRoom,
   canUserEditHostSettings,
   canUserEditSideSkin,
   clampIncrementSeconds,
@@ -145,4 +146,45 @@ test('local Pass & Play normalizes settings and blocks AI moves while allowing b
     }),
     true
   );
+});
+
+test('timed online game start runs White clock immediately without deducting Black time', () => {
+  // Timed online game enters playing -> White clock starts immediately at T=1000
+  let clk = createDualClockState(
+    { enabled: true, whiteSeconds: 60, blackSeconds: 60, incrementSeconds: 2 },
+    1000,
+    true
+  );
+  assert.equal(clk.running, true);
+  assert.equal(clk.activeColor, 'w');
+
+  // White thinks for 8s before move 1 -> only White loses time, Black stays at full 60s
+  clk = tickDualClock(clk, 9000);
+  assert.equal(clk.whiteMs, 52_000);
+  assert.equal(clk.blackMs, 60_000);
+  assert.equal(clk.flaggedColor, null);
+
+  // White makes move 1 at T=11000 -> -2s more elapsed, +2s increment = 52s; Black still full 60s and now active
+  clk = completeMoveOnClock(clk, 'w', 11_000, false);
+  assert.equal(clk.whiteMs, 52_000);
+  assert.equal(clk.blackMs, 60_000);
+  assert.equal(clk.activeColor, 'b');
+  assert.equal(clk.running, true);
+
+  // Untimed game never runs even with startRunning=true
+  const untimed = createDualClockState(
+    { enabled: false, whiteSeconds: 600, blackSeconds: 600, incrementSeconds: 0 },
+    1000,
+    true
+  );
+  assert.equal(untimed.running, false);
+});
+
+test('canRematchOnlineRoom only allows rematch once ended with both seats filled', () => {
+  assert.equal(canRematchOnlineRoom('waiting', 'w1', null), false);
+  assert.equal(canRematchOnlineRoom('waiting', 'w1', 'b1'), false);
+  assert.equal(canRematchOnlineRoom('playing', 'w1', 'b1'), false);
+  assert.equal(canRematchOnlineRoom('ended', 'w1', null), false);
+  assert.equal(canRematchOnlineRoom('ended', null, 'b1'), false);
+  assert.equal(canRematchOnlineRoom('ended', 'w1', 'b1'), true);
 });

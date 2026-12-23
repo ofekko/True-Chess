@@ -137,18 +137,31 @@ export function normalizeLocalMatchConfig(raw: Partial<LocalMatchConfig> | null 
   };
 }
 
-export function createDualClockState(config: TimeControlConfig, nowMs = Date.now()): DualClockState {
+export function createDualClockState(
+  config: TimeControlConfig,
+  nowMs = Date.now(),
+  startRunning = false
+): DualClockState {
   const tc = normalizeTimeControl(config);
   return {
     enabled: tc.enabled,
     whiteMs: tc.whiteSeconds * 1000,
     blackMs: tc.blackSeconds * 1000,
     incrementMs: tc.incrementSeconds * 1000,
-    running: false,
+    running: Boolean(tc.enabled && startRunning),
     activeColor: 'w',
     flaggedColor: null,
     lastTickMs: nowMs,
   };
+}
+
+/** Whether an online room is eligible for a rematch (only once ended with both seats filled). */
+export function canRematchOnlineRoom(
+  status: 'waiting' | 'playing' | 'ended' | null | undefined,
+  whiteUid: string | null | undefined,
+  blackUid: string | null | undefined
+): boolean {
+  return status === 'ended' && Boolean(whiteUid && blackUid);
 }
 
 /**

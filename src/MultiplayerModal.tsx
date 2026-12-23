@@ -11,6 +11,7 @@ import {
 } from './settings/gameSettings';
 import {
   TIME_CONTROL_PRESETS,
+  canRematchOnlineRoom,
   clampIncrementSeconds,
   clampTimeSeconds,
   normalizeRoomCode,
@@ -77,6 +78,7 @@ interface WizardChessApi {
   applyOnlineMoves?: (moves: OnlineMoveDoc[]) => void;
   exitToSinglePlayer?: () => MultiplayerSnapshot;
   rematchCurrentGame?: () => boolean;
+  resignCurrentMatch?: () => boolean;
   setSidePieceSkin?: (side: SideColor, skin: string) => void;
   getMultiplayerSnapshot?: () => MultiplayerSnapshot;
 }
@@ -338,8 +340,17 @@ export default function MultiplayerModal({
   };
 
   const handleRematch = () => {
-    getApi()?.rematchCurrentGame?.();
-    onClose();
+    const started = getApi()?.rematchCurrentGame?.();
+    if (started !== false) {
+      onClose();
+    }
+  };
+
+  const handleResign = () => {
+    const resigned = getApi()?.resignCurrentMatch?.();
+    if (resigned !== false) {
+      onClose();
+    }
   };
 
   const handleLeave = () => {
@@ -884,10 +895,24 @@ export default function MultiplayerModal({
                     >
                       Leave Room
                     </button>
+                    {onlineRoom.status === 'playing' && (
+                      <button
+                        type="button"
+                        className="hud-btn"
+                        onClick={handleResign}
+                      >
+                        Resign
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="mp-primary-btn"
-                      disabled={!onlineRoom.whiteUid || !onlineRoom.blackUid}
+                      disabled={!canRematchOnlineRoom(onlineRoom.status, onlineRoom.whiteUid, onlineRoom.blackUid)}
+                      title={
+                        onlineRoom.status === 'playing'
+                          ? 'Finish or resign the current game before starting a rematch'
+                          : undefined
+                      }
                       onClick={handleRematch}
                     >
                       Rematch

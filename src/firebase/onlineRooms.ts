@@ -172,12 +172,17 @@ export async function joinOnlineRoom(params: {
       throw new Error(`Room ${code} is already full.`);
     }
 
+    const tcEnabled = Boolean(data.hostSettings?.timeControl?.enabled);
+    const startedAtMs = Date.now();
+
     if (data.whiteUid === null) {
       const update = {
         whiteUid: params.user.uid,
         whiteName: name,
         whiteSkin: skin,
         status: 'playing' as OnlineRoomStatus,
+        clockRunning: tcEnabled,
+        lastMoveAtMs: startedAtMs,
         updatedAt: serverTimestamp(),
       };
       tx.update(roomRef, update);
@@ -195,6 +200,8 @@ export async function joinOnlineRoom(params: {
         blackName: name,
         blackSkin: skin,
         status: 'playing' as OnlineRoomStatus,
+        clockRunning: tcEnabled,
+        lastMoveAtMs: startedAtMs,
         updatedAt: serverTimestamp(),
       };
       tx.update(roomRef, update);
@@ -247,6 +254,8 @@ export async function updateOnlineHostSettings(params: {
       hostSettings: hs,
       whiteClockMs: hs.timeControl.whiteSeconds * 1000,
       blackClockMs: hs.timeControl.blackSeconds * 1000,
+      clockRunning: data.status === 'playing' && hs.timeControl.enabled,
+      lastMoveAtMs: Date.now(),
       updatedAt: serverTimestamp(),
     });
   });
@@ -377,6 +386,9 @@ export async function requestOnlineRematch(code: string): Promise<void> {
     if (!data.whiteUid || !data.blackUid) {
       throw new Error('Wait for your opponent to join before rematching.');
     }
+    if (data.status !== 'ended') {
+      throw new Error('Finish or resign the current game before starting a rematch.');
+    }
     const tc = data.hostSettings.timeControl;
     tx.update(roomRef, {
       status: 'playing',
@@ -384,7 +396,7 @@ export async function requestOnlineRematch(code: string): Promise<void> {
       moveSeq: 0,
       whiteClockMs: tc.whiteSeconds * 1000,
       blackClockMs: tc.blackSeconds * 1000,
-      clockRunning: false,
+      clockRunning: Boolean(tc.enabled),
       lastMoveAtMs: Date.now(),
       resetCount: data.resetCount + 1,
       endReason: '',
