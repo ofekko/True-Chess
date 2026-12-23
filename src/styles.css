@@ -587,8 +587,16 @@ select:focus-visible {
 }
 
 .hud-btn:disabled {
-  opacity: 0.42;
+  color: rgba(236, 228, 208, 0.44);
   cursor: not-allowed;
+}
+
+.hud-btn:disabled::before {
+  background: rgba(212, 175, 55, 0.22);
+}
+
+.hud-btn:disabled::after {
+  background: rgba(11, 12, 16, 0.90);
 }
 
 .hud-btn.mp-danger-btn {
@@ -1188,19 +1196,24 @@ body[data-game-mode="single"] .timer-pill {
 @media (min-width: 1280px) {
   .hint-pill {
     display: block;
-    bottom: 4px;
+    bottom: 6px;
+    padding: 4px 12px;
+    background: rgba(9, 10, 14, 0.78);
+    border: 1px solid var(--brass-dim);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
     color: var(--parchment-2);
-    text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9);
+    text-shadow: none;
   }
 
   .hud-bottom-actions,
   .hud-camera-group,
   .hud-hide-ui-slot {
-    bottom: 24px;
+    bottom: 34px;
   }
 
   #strip-bottom {
-    bottom: 68px;
+    bottom: 78px;
   }
 }
 
@@ -1561,6 +1574,21 @@ body.cinematic-ui-hidden #mobile-thumb-dock {
   scrollbar-color: var(--brass-dim) transparent;
 }
 
+.skin-swatch-row.has-fade-right {
+  -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, #000 calc(100% - 28px), transparent 100%);
+}
+
+.skin-swatch-row.has-fade-left {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 28px);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 28px);
+}
+
+.skin-swatch-row.has-fade-both {
+  -webkit-mask-image: linear-gradient(90deg, transparent 0%, #000 28px, #000 calc(100% - 28px), transparent 100%);
+  mask-image: linear-gradient(90deg, transparent 0%, #000 28px, #000 calc(100% - 28px), transparent 100%);
+}
+
 .skin-swatch-wrap {
   display: flex;
 }
@@ -1613,11 +1641,29 @@ body.cinematic-ui-hidden #mobile-thumb-dock {
   height: 48px;
 }
 
-.skin-swatch-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  display: block;
+/* Sculpted two-tone diagonal CSS material swatches */
+.skin-swatch-preview.is-finish-cream-marble {
+  background-image:
+    linear-gradient(125deg, rgba(255, 255, 255, 0.22) 0%, transparent 24%, rgba(166, 148, 120, 0.16) 46%, transparent 50%),
+    linear-gradient(135deg, #efe5d2 0%, #d8cab0 48.5%, rgba(212, 175, 55, 0.55) 49.5%, #2f3138 50.5%, #16171c 100%);
+}
+
+.skin-swatch-preview.is-finish-copper-slate {
+  background-image:
+    linear-gradient(118deg, rgba(255, 224, 198, 0.28) 0%, transparent 28%, rgba(255, 255, 255, 0.08) 65%, transparent 82%),
+    linear-gradient(135deg, #dfa076 0%, #b5663d 48.5%, rgba(232, 205, 122, 0.52) 49.5%, #5b626d 50.5%, #343941 100%);
+}
+
+.skin-swatch-preview.is-finish-walnut-oak {
+  background-image:
+    repeating-linear-gradient(135deg, rgba(58, 33, 19, 0.09) 0px, rgba(58, 33, 19, 0.09) 2px, transparent 2px, transparent 6px),
+    linear-gradient(135deg, #d8ba8a 0%, #b88f59 48.5%, rgba(212, 175, 55, 0.45) 49.5%, #663f27 50.5%, #382012 100%);
+}
+
+.skin-swatch-preview.is-finish-carrara-green {
+  background-image:
+    linear-gradient(122deg, rgba(165, 176, 178, 0.24) 0%, transparent 26%, rgba(255, 255, 255, 0.14) 52%, transparent 72%),
+    linear-gradient(135deg, #f3f4f2 0%, #d4dad8 48.5%, rgba(212, 175, 55, 0.5) 49.5%, #2f5e4a 50.5%, #163326 100%);
 }
 
 .skin-swatch-preview.is-classic-board {
@@ -2506,7 +2552,7 @@ body.cinematic-ui-hidden #mobile-thumb-dock {
   }
 
   .dock-slot:disabled {
-    opacity: 0.38;
+    color: rgba(191, 182, 162, 0.40);
     cursor: not-allowed;
   }
 
@@ -2902,8 +2948,13 @@ body.cinematic-ui-hidden #mobile-thumb-dock {
   .player-strip::after,
   .move-log-surface::after,
   .settings-btn::after,
-  .mobile-dock-inner::after {
+  .mobile-dock-inner::after,
+  .hint-pill {
     backdrop-filter: none !important;
     -webkit-backdrop-filter: none !important;
+  }
+
+  .hint-pill {
+    background: var(--plate-solid);
   }
 }

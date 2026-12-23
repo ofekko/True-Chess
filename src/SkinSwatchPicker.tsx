@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { isSculptedFinishId } from './skins/skinRegistry';
 
 export interface SkinSwatchOption {
@@ -10,10 +10,12 @@ function shortSkinLabel(option: SkinSwatchOption): string {
   return option.label.replace(/^Sculpted:\s*/i, '');
 }
 
-function sculptedThumbUrl(id: string): string {
-  const base = import.meta.env.BASE_URL || './';
-  const normalizedBase = base.endsWith('/') ? base : base + '/';
-  return `${normalizedBase}assets/skins/${id}/albedo.webp`;
+function previewClassForOption(id: string): string {
+  if (id === 'classic') return 'is-classic-board';
+  if (id === 'marble') return 'is-marble-piece';
+  if (id === 'animated') return 'is-animated-piece';
+  if (isSculptedFinishId(id)) return `is-sculpted is-finish-${id}`;
+  return 'is-sculpted';
 }
 
 export default function SkinSwatchPicker({
@@ -34,6 +36,36 @@ export default function SkinSwatchPicker({
   disabled?: boolean;
 }) {
   const btnRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const [fadeLeft, setFadeLeft] = useState(false);
+  const [fadeRight, setFadeRight] = useState(false);
+
+  const updateScrollFade = useCallback(() => {
+    const el = rowRef.current;
+    if (!compact || !el) {
+      setFadeLeft(false);
+      setFadeRight(false);
+      return;
+    }
+    const overflow = el.scrollWidth - el.clientWidth;
+    if (overflow <= 2) {
+      setFadeLeft(false);
+      setFadeRight(false);
+      return;
+    }
+    setFadeLeft(el.scrollLeft > 2);
+    setFadeRight(el.scrollLeft < overflow - 2);
+  }, [compact]);
+
+  useEffect(() => {
+    if (!compact) return;
+    updateScrollFade();
+    const el = rowRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateScrollFade);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [compact, updateScrollFade, options.length]);
 
   const handleKeyDown = (e: KeyboardEvent<HTMLButtonElement>, index: number) => {
     if (disabled) return;
@@ -55,16 +87,27 @@ export default function SkinSwatchPicker({
     }
   };
 
+  const fadeClass = compact
+    ? fadeLeft && fadeRight
+      ? ' has-fade-both'
+      : fadeRight
+        ? ' has-fade-right'
+        : fadeLeft
+          ? ' has-fade-left'
+          : ''
+    : '';
+
   return (
     <div
+      ref={rowRef}
       id={id}
       role="radiogroup"
       aria-label={label}
-      className={compact ? 'skin-swatch-row' : 'skin-swatch-grid'}
+      className={(compact ? 'skin-swatch-row' : 'skin-swatch-grid') + fadeClass}
+      onScroll={compact ? updateScrollFade : undefined}
     >
       {options.map((opt, idx) => {
         const selected = opt.id === value;
-        const isSculpted = isSculptedFinishId(opt.id);
         const displayLabel = shortSkinLabel(opt);
         return (
           <div
@@ -87,29 +130,12 @@ export default function SkinSwatchPicker({
               onKeyDown={(e) => handleKeyDown(e, idx)}
             >
               <span
-                className={
-                  'skin-swatch-preview' +
-                  (opt.id === 'classic'
-                    ? ' is-classic-board'
-                    : opt.id === 'marble'
-                      ? ' is-marble-piece'
-                      : opt.id === 'animated'
-                        ? ' is-animated-piece'
-                        : ' is-sculpted')
-                }
+                className={`skin-swatch-preview ${previewClassForOption(opt.id)}`}
                 aria-hidden="true"
               >
-                {isSculpted ? (
-                  <img
-                    src={sculptedThumbUrl(opt.id)}
-                    alt=""
-                    loading="lazy"
-                    decoding="async"
-                    className="skin-swatch-img"
-                  />
-                ) : opt.id === 'animated' ? (
+                {opt.id === 'animated' && (
                   <span className="skin-swatch-anim-tag">Rigged</span>
-                ) : null}
+                )}
                 {selected && <span className="skin-swatch-check" aria-hidden="true" />}
               </span>
               <span className="skin-swatch-label">{displayLabel}</span>

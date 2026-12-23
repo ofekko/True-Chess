@@ -109,8 +109,6 @@ export default function App() {
       setAssetsLoaded(true);
       if (inviteCode) {
         dismissEntry();
-      } else {
-        requestAnimationFrame(() => playLocalBtnRef.current?.focus());
       }
     };
     window.addEventListener('wizard-chess-loaded', onLoaded);
